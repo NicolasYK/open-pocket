@@ -2,7 +2,7 @@
 
 Organize as finanças pessoais em uma pasta. O Open Pocket mostra quanto entrou, quanto saiu e quais categorias concentraram os gastos do mês. Os lançamentos ficam em um banco SQLite ao lado do executável.
 
-![Tela inicial do Open Pocket com dados ilustrativos](referencia/visao-geral.png)
+![Tela inicial do Open Pocket com dados ilustrativos](docs/visao-geral.png)
 
 ## Baixar e abrir
 
@@ -14,6 +14,8 @@ Organize as finanças pessoais em uma pasta. O Open Pocket mostra quanto entrou,
 O sistema precisa de uma sessão gráfica e de um driver compatível com GPUI. Escolha uma pasta com permissão de escrita. Para levar os dados a outro computador, feche a aplicação e copie a pasta inteira. Ao trocar de sistema, use o executável correspondente no destino.
 
 ## Primeiros passos
+
+![Demonstração de abertura do formulário e registro de uma despesa no Open Pocket](docs/registrar-despesa.gif)
 
 - Em **Configurações → Editar preferências**, informe sua renda líquida e o dia do recebimento. Use **0** para receber no último dia de cada mês.
 - Em **Visão geral → Nova despesa**, descreva o gasto, informe o valor, confira a data e escolha uma categoria.
