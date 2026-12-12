@@ -1,0 +1,5 @@
+/target/
+/dist/
+/open-pocket*.json
+/open-pocket*.sqlite*
+/open-pocket*.lock
