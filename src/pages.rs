@@ -1,8 +1,37 @@
 use super::*;
 use finance::{Entry, brl};
-const RANK_COLORS: [u32; 5] = [0x287866, 0x558d85, 0xb97f41, 0x796da3, 0x957475];
+use gpui_component::input::Input;
+const RANK_COLORS: [u32; 5] = [0x168461, 0x495dbc, 0xcf6045, 0xa64791, 0x946917];
+
+// Disabled GPUI inputs still participate in Tab navigation. Keep their values
+// visible behind a dialog without mounting a focusable input.
+fn page_input(state: &Entity<InputState>, c: Colors, cx: &App) -> AnyElement {
+    if c.interactive {
+        return Input::new(state).into_any_element();
+    }
+    div()
+        .h(px(32.))
+        .px_2()
+        .flex()
+        .items_center()
+        .border_1()
+        .border_color(rgb(c.line))
+        .rounded_md()
+        .child(div().truncate().child(state.read(cx).value()))
+        .into_any_element()
+}
 
 impl Pocket {
+    pub(super) fn reset_entries(&mut self, receipts: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.receipts = receipts;
+        self.grouped = false;
+        self.shown = 50;
+        if !self.search.read(cx).value().is_empty() {
+            self.search
+                .update(cx, |input, cx| input.set_value("", w, cx));
+        }
+    }
+
     fn category_name(&self, id: Option<u64>) -> &str {
         self.store
             .data()
@@ -23,81 +52,100 @@ impl Pocket {
         if text.contains("mercado") || text.contains("feira") {
             return "basket";
         }
-        match self.category_name(e.category) {
-            "Alimentação" => "meal",
-            "Moradia" => "home",
-            "Transporte" => "transit",
-            "Saúde" => "health",
-            "Lazer" => "leisure",
-            _ => "expenses",
+        self.category_icon(e.category)
+    }
+    fn category_icon(&self, id: Option<u64>) -> &'static str {
+        match id {
+            Some(1) => "house",
+            Some(2) => "meal",
+            Some(3) => "transit",
+            Some(4) => "health",
+            Some(5) => "leisure",
+            None => "income",
+            _ => "other",
+        }
+    }
+    fn tint(id: Option<u64>, c: Colors) -> u32 {
+        let colors = if c.card == Colors::new(true).card {
+            [0x56bf98, 0x96a6ff, 0xf29072, 0xdb90cc, 0xdbb256]
+        } else {
+            RANK_COLORS
+        };
+        match id {
+            Some(n @ 1..=5) => colors[n as usize - 1],
+            Some(_) => c.sub,
+            None => c.accent,
         }
     }
     fn expense_row(&self, e: &Entry, c: Colors, remove: bool, cx: &mut Context<Self>) -> Div {
         let id = e.id;
+        let tint = Self::tint(e.category, c);
         let mut r = row()
-            .min_h(px(60.))
+            .min_h(px(54.))
             .gap(px(12.))
             .border_b_1()
             .border_color(rgb(c.line))
             .child(
                 row()
-                    .size(px(38.))
+                    .size(px(34.))
                     .flex_none()
                     .justify_center()
                     .rounded(px(10.))
-                    .bg(rgb(c.wash))
-                    .child(icon(self.expense_icon(e), 20., c.accent)),
+                    .bg(rgba(tint << 8 | 25))
+                    .child(icon(self.expense_icon(e), 20., tint)),
             )
             .child(
                 col()
                     .flex_1()
                     .min_w_0()
-                    .child(label(e.name.clone(), 15., c.ink).truncate())
                     .child(
-                        label(
-                            format!(
-                                "{} · {}",
-                                format!(
-                                    "{} {}",
-                                    e.date.format("%d"),
-                                    [
-                                        "jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago",
-                                        "set", "out", "nov", "dez"
-                                    ][e.date.month0() as usize]
-                                ),
-                                self.category_name(e.category)
-                            ),
-                            13.,
-                            c.sub,
-                        )
-                        .truncate(),
-                    ),
+                        label(e.name.clone(), 15., c.ink)
+                            .font_weight(FontWeight::BOLD)
+                            .truncate(),
+                    )
+                    .child(label(self.category_name(e.category).to_owned(), 13., c.sub).truncate()),
             )
-            .child(label(brl(e.amount), 15., c.ink).font_weight(FontWeight::SEMIBOLD));
+            .child(c.note(format!(
+                "{} de {}.",
+                e.date.format("%d"),
+                MONTHS[e.date.month0() as usize][..3].to_lowercase()
+            )))
+            .child(
+                label(brl(e.amount), 15., c.ink)
+                    .min_w(px(104.))
+                    .text_right()
+                    .font_weight(FontWeight::BOLD),
+            );
         if remove {
-            r = r.child(button(
-                ("delete", id as usize),
-                "Excluir",
-                false,
-                c,
-                cx,
-                move |s, w, cx| s.edit(Form::Delete(id, false), w, cx),
-            ));
+            r = r.child(
+                button(
+                    ("delete", id as usize),
+                    "",
+                    false,
+                    c,
+                    cx,
+                    move |s, w, cx| s.edit(Form::Delete(id, false), w, cx),
+                )
+                .px_0()
+                .w(px(36.))
+                .border_0()
+                .bg(rgb(c.card))
+                .child(icon("trash", 17., c.sub)),
+            );
         }
         r
     }
     fn ranks(&self, c: Colors, limit: usize) -> Div {
-        let mut block = col().pt(px(5.)).gap(px(27.));
+        let mut block = col().pt(px(5.)).gap(px(20.));
         if self.sum.expenses == 0 {
             return block.child(c.note("Os percentuais aparecem após a primeira despesa do mês."));
         }
-        for (i, (cat, total)) in self
+        for (cat, total) in self
             .sum
             .categories
             .iter()
             .filter(|(_, n)| *n > 0)
             .take(limit)
-            .enumerate()
         {
             let share = *total as f32 / self.sum.expenses as f32;
             block = block.child(
@@ -107,80 +155,69 @@ impl Pocket {
                         row()
                             .justify_between()
                             .child(label(cat.name.clone(), 15., c.ink))
-                            .child(c.note(format!("{:.0}%", share * 100.))),
+                            .child(
+                                label(
+                                    format!("{:.0}%    {}", share * 100., brl(*total)),
+                                    14.,
+                                    c.ink,
+                                )
+                                .font_weight(FontWeight::BOLD),
+                            ),
                     )
-                    .child(bar(share, RANK_COLORS[i % 5], c.wash, 6.)),
+                    .child(bar(share, Self::tint(Some(cat.id), c), c.line, 6.)),
             );
         }
         block
     }
     pub(super) fn home(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> Div {
         let narrow = w.viewport_size().width < px(1040.);
-        let spent = self.sum.expenses as f64;
-        let available = (self.sum.balance as f64) + spent;
-        let used = if available > 0. {
-            (spent / available) as f32
-        } else if spent > 0. {
-            1.
-        } else {
-            0.
-        };
-        let usage = if self.sum.balance < 0 {
-            if available > 0. {
-                format!(
-                    "{:.0}% utilizado · déficit de {}",
-                    used * 100.,
-                    brl(-(self.sum.balance as i128))
-                )
+        let metric = |name: &'static str, amount: i64, color, main| {
+            let n = if narrow || brl(amount).len() > 18 {
+                20.
+            } else if main {
+                37.
             } else {
-                format!(
-                    "Sem saldo disponível · déficit de {}",
-                    brl(-(self.sum.balance as i128))
-                )
-            }
-        } else {
-            format!("{:.0}% do montante utilizado no mês", used * 100.)
-        };
-        let key = |title: &str, value: i64, color: u32| {
-            row()
+                26.
+            };
+            col()
                 .flex_1()
-                .gap(px(10.))
-                .child(div().size(px(10.)).rounded_sm().bg(rgb(color)))
-                .child(c.note(title.to_owned()))
-                .child(label(brl(value), 16., c.ink).font_weight(FontWeight::BOLD))
+                .gap_1()
+                .when(!main, |d| d.border_l_1().border_color(rgb(c.line)).pl_4())
+                .child(
+                    row()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(10.))
+                                .bg(rgb(color))
+                                .when(main, |d| d.rounded_full()),
+                        )
+                        .child(c.note(name)),
+                )
+                .child(label(brl(amount), n, c.ink).font_weight(FontWeight::BOLD))
         };
         let hero = c
             .panel()
-            .min_h(px(226.))
-            .justify_between()
-            .gap(px(10.))
-            .child(label("Saldo acumulado", 16., c.sub))
             .child(
                 row()
-                    .flex_wrap()
-                    .justify_between()
-                    .items_end()
-                    .child(label(brl(self.sum.balance), 52., c.ink).font_weight(FontWeight::BOLD))
-                    .child(c.note(usage)),
+                    .items_start()
+                    .gap_2()
+                    .child(metric("Saldo acumulado", self.sum.balance, c.balance, true))
+                    .child(metric("Receitas", self.sum.income, c.income, false))
+                    .child(metric("Despesas", self.sum.expenses, c.expense, false)),
             )
-            .child(bar(used, 0xc78056, 0xb5d7c7, 12.))
-            .child(
-                row()
-                    .flex_wrap()
-                    .gap_4()
-                    .mt_2()
-                    .child(key("Despesas do mês", self.sum.expenses, 0xc78056))
-                    .child(key("Receita do mês", self.sum.income, 0xb5d7c7)),
-            );
+            .child(self.chart(c, cx));
         let mut last = c.panel().flex_1().gap_0().child(
             row()
                 .justify_between()
                 .child(c.title("Últimas despesas"))
                 .child(
-                    button("all", "Ver todas", false, c, cx, |s, _, cx| {
+                    button("all", "Ver todas   ›", false, c, cx, |s, w, cx| {
+                        s.reset_entries(false, w, cx);
                         s.go(Page::Expenses, cx)
                     })
-                    .bg(rgb(c.card)),
+                    .bg(rgb(c.card))
+                    .border_0(),
                 ),
         );
         if self.sum.latest.is_empty() {
@@ -199,138 +236,255 @@ impl Pocket {
         let ranks = c
             .panel()
             .flex_1()
-            .child(c.title("Gastos por categoria"))
+            .child(
+                row()
+                    .justify_between()
+                    .child(c.title("Gastos por categoria"))
+                    .child(
+                        button("all-cat", "Ver todas   ›", false, c, cx, |s, _, cx| {
+                            s.go(Page::Categories, cx)
+                        })
+                        .border_0()
+                        .bg(rgb(c.card)),
+                    ),
+            )
             .child(self.ranks(c, 5));
         let lower = if narrow {
             col()
         } else {
             div().flex().flex_row()
         };
-        col().gap(px(24.)).child(hero).child(
+        col().gap(px(18.)).child(hero).child(
             lower
                 .gap(px(18.))
-                .child(last.when(!narrow, |s| s.flex_grow().flex_basis(relative(0.58))))
-                .child(ranks.when(!narrow, |s| s.flex_basis(relative(0.42)))),
+                .child(last.when(!narrow, |s| s.flex_grow().flex_basis(relative(0.56))))
+                .child(ranks.when(!narrow, |s| s.flex_basis(relative(0.44)))),
         )
     }
     pub(super) fn expenses(&self, c: Colors, cx: &mut Context<Self>) -> Div {
-        let mut panel = c.panel().child(
-            row()
-                .gap_2()
-                .flex_wrap()
-                .child(button(
-                    "chronological",
-                    "Por data",
-                    !self.grouped,
-                    c,
-                    cx,
-                    |s, _, cx| {
-                        s.grouped = false;
-                        cx.notify()
-                    },
-                ))
-                .child(button(
-                    "grouped",
-                    "Por categoria",
-                    self.grouped,
-                    c,
-                    cx,
-                    |s, _, cx| {
-                        s.grouped = true;
-                        cx.notify()
-                    },
-                ))
-                .child(div().flex_1())
-                .child(button(
-                    "income",
-                    "Registrar receita",
-                    false,
-                    c,
-                    cx,
-                    |s, w, cx| s.edit(Form::Income, w, cx),
-                )),
-        );
-        if self.sum.recent.is_empty() {
-            return panel.child(c.note("Nenhuma despesa registrada neste mês."));
+        let mut panel =
+            c.panel()
+                .gap_1()
+                .child(
+                    row()
+                        .justify_between()
+                        .mb_2()
+                        .child(c.title("Lançamentos"))
+                        .child(c.title(brl(if self.receipts {
+                            self.sum.income
+                        } else {
+                            self.sum.expenses
+                        }))),
+                )
+                .child(
+                    row()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(button(
+                            "chronological",
+                            "Por data",
+                            !self.grouped && !self.receipts,
+                            c,
+                            cx,
+                            |s, _, cx| {
+                                s.receipts = false;
+                                s.grouped = false;
+                                cx.notify()
+                            },
+                        ))
+                        .child(button(
+                            "grouped",
+                            "Por categoria",
+                            self.grouped && !self.receipts,
+                            c,
+                            cx,
+                            |s, _, cx| {
+                                s.receipts = false;
+                                s.grouped = true;
+                                cx.notify()
+                            },
+                        ))
+                        .child(button(
+                            "receipts",
+                            "Receitas",
+                            self.receipts,
+                            c,
+                            cx,
+                            |s, _, cx| {
+                                s.receipts = true;
+                                cx.notify()
+                            },
+                        ))
+                        .child(div().flex_1().min_w(px(150.)).child(page_input(
+                            &self.search,
+                            c,
+                            cx,
+                        )))
+                        .child(button(
+                            "income",
+                            "Registrar receita",
+                            false,
+                            c,
+                            cx,
+                            |s, w, cx| s.edit(Form::Income, w, cx),
+                        )),
+                );
+        let query = self.search.read(cx).value().to_lowercase();
+        let mut entries: Vec<_> = if self.receipts {
+            self.store
+                .data()
+                .entries
+                .iter()
+                .filter(|e| {
+                    e.category.is_none()
+                        && e.date <= self.date
+                        && e.date >= self.date.with_day(1).unwrap()
+                })
+                .collect()
+        } else {
+            self.sum.recent.iter().collect()
+        };
+        if self.receipts {
+            entries.sort_by_key(|e| std::cmp::Reverse((e.date, e.id)))
         }
-        let more;
-        if self.grouped {
+        if !query.is_empty() {
+            entries.retain(|e| {
+                e.name.to_lowercase().contains(&query)
+                    || self
+                        .category_name(e.category)
+                        .to_lowercase()
+                        .contains(&query)
+            });
+        }
+        if entries.is_empty() {
+            return panel
+                .child(c.note("Nenhum lançamento encontrado neste mês para esta seleção."));
+        }
+        let more = entries.len() > self.shown;
+        if self.grouped && !self.receipts {
             let mut groups = std::collections::HashMap::<u64, Vec<&Entry>>::new();
-            for entry in &self.sum.recent {
-                let list = groups
-                    .entry(entry.category.expect("expense category"))
-                    .or_default();
-                if list.len() <= self.shown {
-                    list.push(entry);
+            for e in entries {
+                groups.entry(e.category.unwrap()).or_default().push(e);
+            }
+            let mut remaining = self.shown;
+            for (cat, _) in &self.sum.categories {
+                if remaining == 0 {
+                    break;
+                }
+                if let Some(items) = groups.get(&cat.id) {
+                    let total: i64 = items.iter().map(|e| e.amount).sum();
+                    panel = panel
+                        .child(c.title(format!("{}    {}", cat.name, brl(total))).mt_3())
+                        .children(
+                            items
+                                .iter()
+                                .take(remaining)
+                                .map(|e| self.expense_row(e, c, true, cx)),
+                        );
+                    remaining = remaining.saturating_sub(items.len());
                 }
             }
-            more = groups.values().any(|rows| rows.len() > self.shown);
-            for (cat, total) in &self.sum.categories {
-                let Some(entries) = groups.get(&cat.id) else {
-                    continue;
-                };
-                panel = panel
-                    .child(c.title(format!("{}   {}", cat.name, brl(*total))))
-                    .children(
-                        entries
-                            .iter()
-                            .take(self.shown)
-                            .map(|e| self.expense_row(e, c, true, cx)),
-                    );
-            }
         } else {
-            more = self.sum.recent.len() > self.shown;
             panel = panel.children(
-                self.sum
-                    .recent
-                    .iter()
+                entries
+                    .into_iter()
                     .take(self.shown)
                     .map(|e| self.expense_row(e, c, true, cx)),
             );
         }
         if more {
-            panel = panel.child(button(
-                "more",
-                "Mostrar mais despesas",
-                false,
-                c,
-                cx,
-                |s, _, cx| {
-                    s.shown += 50;
-                    cx.notify()
-                },
-            ));
+            panel = panel.child(button("more", "Mostrar mais", false, c, cx, |s, _, cx| {
+                s.shown += 50;
+                cx.notify()
+            }));
         }
         panel
     }
-    pub(super) fn categories(&self, c: Colors) -> Div {
-        let mut all = c.panel().child(c.title("Todas as categorias"));
-        for (cat, total) in &self.sum.categories {
-            let pct = if self.sum.expenses > 0 {
-                100. * (*total as f64) / self.sum.expenses as f64
-            } else {
-                0.
-            };
+    pub(super) fn categories(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+        let mut all = c
+            .panel()
+            .gap_2()
+            .child(c.title("Categorias de despesas"))
+            .child(c.note(
+            "As categorias estão em ordem de gasto. Os cinco maiores valores aparecem em negrito.",
+        ));
+        for (index, (cat, total)) in self.sum.categories.iter().enumerate() {
+            let id = cat.id;
+            let tint = Self::tint(Some(id), c);
+            let share = *total as f32 / self.sum.expenses.max(1) as f32;
             all = all.child(
                 row()
+                    .min_h(px(56.))
                     .gap_3()
-                    .border_b_1()
+                    .border_t_1()
                     .border_color(rgb(c.line))
-                    .pb_2()
-                    .child(icon("category", 18., c.accent))
-                    .child(div().flex_1().child(cat.name.clone()))
-                    .child(c.note(format!("{pct:.1}%").replace('.', ",")))
-                    .child(label(brl(*total), 15., c.ink)),
+                    .child(
+                        row()
+                            .size(px(34.))
+                            .rounded_md()
+                            .bg(rgba(tint << 8 | 25))
+                            .justify_center()
+                            .child(icon(self.category_icon(Some(id)), 19., tint)),
+                    )
+                    .child(
+                        label(cat.name.clone(), 16., c.ink)
+                            .flex_1()
+                            .font_weight(FontWeight::BOLD)
+                            .truncate(),
+                    )
+                    .child(div().w(relative(0.2)).child(bar(share, tint, c.line, 5.)))
+                    .child(
+                        c.note(format!("{:.1}%", share * 100.).replace('.', ","))
+                            .w(px(52.))
+                            .text_right(),
+                    )
+                    .child(
+                        label(brl(*total), 15., c.ink)
+                            .min_w(px(104.))
+                            .text_right()
+                            .when(index < 5, |s| s.font_weight(FontWeight::BOLD)),
+                    )
+                    .child(
+                        button(
+                            ("rename", id as usize),
+                            "",
+                            false,
+                            c,
+                            cx,
+                            move |s, w, cx| s.edit(Form::Rename(id), w, cx),
+                        )
+                        .px_0()
+                        .w(px(32.))
+                        .bg(rgb(c.card))
+                        .border_0()
+                        .child(icon("edit", 17., c.sub)),
+                    ),
             );
         }
-        col()
-            .gap_5()
-            .child(
-                c.panel()
-                    .child(c.title("As cinco maiores do mês"))
-                    .child(self.ranks(c, 5)),
-            )
-            .child(all)
+        all
+    }
+    pub(super) fn guide(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+        let mut panel = c.panel().child(c.title("Primeiros passos"));
+        for (i,(heading,desc)) in [
+          ("Escolha um mês","Use as setas no cabeçalho ou abra o calendário para consultar períodos anteriores."),
+          ("Registre uma despesa","Em Nova despesa, informe o valor, a data e a categoria. Cadastre parcelas em Recorrentes."),
+          ("Confira os lançamentos","Em Despesas, busque por nome ou categoria. Para remover um lançamento, clique na lixeira e confirme."),
+          ("Compare os períodos","Em Relatórios, confira a economia de cada mês e o saldo acumulado. Clique no ano para ver seus meses.")
+        ].into_iter().enumerate(){panel=panel.child(col().gap_2().py_3().border_t_1().border_color(rgb(c.line)).child(label(format!("{}. {heading}",i+1),16.,c.ink).font_weight(FontWeight::BOLD)).child(c.note(desc)));}
+        panel.child(
+            row().justify_center().child(
+                button(
+                    "go-home",
+                    "Ir para a visão geral  ›",
+                    false,
+                    c,
+                    cx,
+                    |s, _, cx| s.go(Page::Home, cx),
+                )
+                .border_0()
+                .bg(rgb(c.card)),
+            ),
+        )
     }
     pub(super) fn plans(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let mut plans = c.panel().child(c.title("Despesas recorrentes e parcelas"));
@@ -338,14 +492,17 @@ impl Pocket {
         for plan in &self.store.data().plans {
             let id = plan.id;
             let (info, amount) = match plan.installments {
-                Some(n) => (
-                    format!("{} de {} parcelas lançadas", plan.posted, n),
-                    plan.amount / i64::from(n),
-                ),
-                None => ("Recorrência mensal".into(), plan.amount),
+                Some(n) => {
+                    let count = i128::from(n);
+                    (
+                        format!("{} de {} parcelas lançadas", plan.posted, n),
+                        (i128::from(plan.amount) + count / 2) / count,
+                    )
+                }
+                None => ("Recorrência mensal".into(), i128::from(plan.amount)),
             };
             if plan.installments.is_none_or(|n| plan.posted < n) {
-                *ranking.entry(plan.category).or_default() += i128::from(amount);
+                *ranking.entry(plan.category).or_default() += amount;
             }
             plans = plans.child(
                 row()
@@ -365,14 +522,19 @@ impl Pocket {
                             ))),
                     )
                     .child(label(brl(plan.amount), 16., c.ink))
-                    .child(button(
-                        ("end", id as usize),
-                        "Encerrar",
-                        false,
-                        c,
-                        cx,
-                        move |s, w, cx| s.edit(Form::Delete(id, true), w, cx),
-                    )),
+                    .child(
+                        button(
+                            ("end", id as usize),
+                            "Encerrar",
+                            false,
+                            c,
+                            cx,
+                            move |s, w, cx| s.edit(Form::Delete(id, true), w, cx),
+                        )
+                        .bg(rgb(c.card))
+                        .border_0()
+                        .text_color(rgb(c.sub)),
+                    ),
             );
         }
         if self.store.data().plans.is_empty() {
@@ -394,14 +556,65 @@ impl Pocket {
         col().gap_5().child(plans).child(rank)
     }
     pub(super) fn settings(&self, c: Colors, cx: &mut Context<Self>) -> Div {
-        let s = &self.store.data().settings;
-        let detail = |k: &str, v: String| {
+        let field = |i, w, cx: &App| div().w(px(w)).child(page_input(&self.prefs[i], c, cx));
+        let pref = |name: &'static str| {
             row()
-                .justify_between()
-                .gap_3()
-                .child(c.note(k.to_owned()))
-                .child(label(v, 16., c.ink))
+                .flex_wrap()
+                .min_h(px(54.))
+                .border_b_1()
+                .border_color(rgb(c.line))
+                .gap_2()
+                .child(label(name, 16., c.ink).flex_1())
         };
+        let mut theme = pref("Aparência");
+        for t in [Theme::Light, Theme::System, Theme::Dark] {
+            let name = editor::theme_name(&t);
+            theme = theme.child(button(
+                name,
+                name,
+                self.theme == t,
+                c,
+                cx,
+                move |s, _, cx| {
+                    s.theme = t;
+                    cx.notify()
+                },
+            ));
+        }
+        let prefs = c
+            .panel()
+            .gap_2()
+            .child(c.title("Preferências"))
+            .child(pref("Renda mensal líquida (R$)").child(field(0, 180., cx)))
+            .child(
+                pref("Recebimento")
+                    .child(button("day", "Dia", !self.last_day, c, cx, |s, _, cx| {
+                        s.last_day = false;
+                        cx.notify()
+                    }))
+                    .when(!self.last_day, |r| r.child(field(1, 62., cx)))
+                    .child(button(
+                        "end",
+                        "Último dia do mês",
+                        self.last_day,
+                        c,
+                        cx,
+                        |s, _, cx| {
+                            s.last_day = true;
+                            cx.notify()
+                        },
+                    )),
+            )
+            .child(pref("Reserva de emergência (R$)").child(field(2, 180., cx)))
+            .child(theme)
+            .child(row().mt_2().justify_end().child(button(
+                "save-settings",
+                "Salvar preferências",
+                true,
+                c,
+                cx,
+                |s, w, cx| s.save_settings(w, cx),
+            )));
         let mut backups=c.panel().child(c.title("Backup dos dados")).child(c.note("Exporte uma cópia na pasta do aplicativo. Para restaurar uma cópia de outro dispositivo, coloque o arquivo de backup nessa mesma pasta."))
             .child(row().gap_2().child(button("export","Exportar backup",true,c,cx,|s,_,cx|{s.notice=match s.store.export_backup(){Ok(path)=>format!("Backup salvo em {}",path.display()),Err(e)=>e};s.reload_backups();cx.notify()}))
                 .child(button("scan","Atualizar lista",false,c,cx,|s,_,cx|{s.reload_backups();cx.notify()})));
@@ -429,44 +642,15 @@ impl Pocket {
                     )),
             );
         }
-        col()
-            .gap_5()
-            .child(
-                c.panel()
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(c.title("Preferências"))
-                            .child(button(
-                                "preferences",
-                                "Editar preferências",
-                                false,
-                                c,
-                                cx,
-                                |s, w, cx| s.edit(Form::Settings, w, cx),
-                            )),
-                    )
-                    .child(detail("Renda mensal líquida", brl(s.income)))
-                    .child(detail(
-                        "Dia da renda",
-                        if s.pay_day == 0 {
-                            "Último dia do mês".into()
-                        } else {
-                            format!("Dia {}", s.pay_day)
-                        },
-                    ))
-                    .child(detail("Reserva de emergência", brl(s.reserve)))
-                    .child(detail("Tema", super::editor::theme_name(&s.theme).into())),
-            )
-            .child(backups)
+        col().gap_5().child(prefs).child(backups)
     }
     pub(super) fn about(&self, c: Colors, cx: &mut Context<Self>) -> Div {
-        c.panel().child(icon("pocket",48.,c.accent)).child(c.title(format!("Open Pocket {VERSION}"))).child(c.note("Gerencie despesas, renda e compromissos mensais no seu computador. Seus registros ficam na pasta do executável."))
+        c.panel().max_w(px(720.)).child(brand(52.)).child(c.title(format!("Open Pocket {VERSION}"))).child(c.note("Gerencie despesas, renda e compromissos mensais no seu computador. Seus registros ficam na pasta do executável."))
             .child(row().gap_2().flex_wrap().child(button("check",if self.checking{"Verificando…"}else{"Verificar atualização"},true,c,cx,|s,_,cx|s.check_update(cx)))
             .child(button("releases","Abrir releases",false,c,cx,|_,_,cx|cx.open_url(RELEASES)))
             .child(button("tutorial","Rever tutorial",false,c,cx,|s,w,cx|s.edit(Form::Tutorial(0),w,cx)))
             .child(button("license","Licenças",false,c,cx,|s,_,cx|{s.show_license=!s.show_license;cx.notify()})))
-            .when(self.show_license,|p|p.child(c.note(include_str!("../LICENSE"))).child(c.note(include_str!("../assets/fonts/LICENSE.md"))))
+            .when(self.show_license,|p|p.child(c.note(include_str!("../LICENSE"))).child(c.note(include_str!("../assets/fonts/LICENSE.md"))).child(c.note(include_str!("../assets/LICENSE-xkbcommon"))).child(c.note(include_str!("../assets/LICENSE-xcb"))))
     }
     fn check_update(&mut self, cx: &mut Context<Self>) {
         if self.checking {
@@ -485,10 +669,18 @@ impl Pocket {
                 let v=semver::Version::parse(tag.trim_start_matches('v')).map_err(|e|e.to_string())?;
                 Ok::<_,String>(if v>semver::Version::parse(VERSION).unwrap(){format!("A versão {v} está disponível em “Abrir releases”.")}else{"Você está usando a versão atual.".into()})
             }).await;
-            let _=weak.update(cx,|s,cx|{s.checking=false;s.notice=result.unwrap_or_else(|_|"Não foi possível consultar a última release. Verifique a conexão ou abra a página de releases.".into());cx.notify();});
+            let _ = weak.update(cx, |s, cx| {
+                s.checking = false;
+                if s.page == Page::About && s.form.is_none() && s.notice.is_empty() {
+                    s.notice = result.unwrap_or_else(|_| {
+                        "Não foi possível consultar a última release. Verifique a conexão ou abra a página de releases.".into()
+                    });
+                }
+                cx.notify();
+            });
         }).detach();
     }
     pub(super) fn notes(&self, c: Colors) -> Div {
-        c.panel().child(c.title(format!("Versão {VERSION}"))).child(c.note("12 de dezembro de 2026")).child(c.title("Novidades")).child("Visão geral, despesas por categoria, renda automática e compras parceladas.").child(c.title("Qualidade de vida")).child("Tutorial ilustrado, temas claro e escuro e backup portátil.").child(c.title("Correções")).child("Cálculo de saldo por data, histórico entre meses e alinhamento dos cartões da visão geral.")
+        col().max_w(px(720.)).gap_4().child(c.panel().child(c.title(format!("Versão {VERSION}"))).child(c.note("15 de dezembro de 2026")).child(c.title("Novidades")).child("Calendário, gráfico de seis meses e relatórios mensais e anuais.").child(c.title("Melhorias")).child("Nova identidade visual e temas com maior contraste.").child(c.title("Qualidade de vida")).child("Busca de lançamentos, consulta de receitas e preferências na mesma tela.").child(c.title("Correções")).child("Confirmação de vencimentos anteriores e proteção contra valores fora do limite.")).child(c.panel().child(c.title("Versão 0.1.0")).child(c.note("12 de dezembro de 2026")).child(c.title("Novidades")).child("Visão geral, despesas por categoria, renda automática e compras parceladas.").child(c.title("Qualidade de vida")).child("Tutorial ilustrado, temas claro e escuro e backup portátil.").child(c.title("Correções")).child("Cálculo de saldo por data, histórico entre meses e alinhamento dos cartões da visão geral."))
     }
 }

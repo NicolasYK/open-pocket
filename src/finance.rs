@@ -16,6 +16,15 @@ pub fn today() -> NaiveDate {
     Local::now().date_naive()
 }
 
+pub fn parse_date(input: &str) -> Result<NaiveDate> {
+    const ERROR: &str = "Informe a data no formato dd/mm/aaaa.";
+    let date = NaiveDate::parse_from_str(input, "%d/%m/%Y").map_err(|_| ERROR)?;
+    if !valid_date(date) || date.format("%d/%m/%Y").to_string() != input {
+        return Err(ERROR.into());
+    }
+    Ok(date)
+}
+
 pub fn brl(amount: impl Into<i128>) -> String {
     let amount = amount.into();
     let cents = amount.unsigned_abs();
@@ -119,6 +128,42 @@ pub struct Plan {
     pub posted: u16,
 }
 
+#[derive(Clone, Debug)]
+pub struct PlanPreview {
+    pub plan: Plan,
+    pub count: u16,
+    pub total: i128,
+}
+
+impl PlanPreview {
+    // Count from the original day, matching next_due even after short months.
+    fn new(plan: Plan, now: NaiveDate) -> Result<Self> {
+        let months =
+            (now.year() - plan.first.year()) * 12 + now.month() as i32 - plan.first.month() as i32;
+        let mut count = 0;
+        if months >= 0 {
+            let months = months as u32;
+            let due = plan.first.checked_add_months(Months::new(months));
+            count = months + u32::from(due.is_some_and(|d| d <= now));
+        }
+        let total = if let Some(n) = plan.installments {
+            count = count.min(u32::from(n));
+            let n = i64::from(n);
+            let k = i64::from(count);
+            i128::from((plan.amount / n) * k + k.min(plan.amount % n))
+        } else {
+            i128::from(plan.amount) * i128::from(count)
+        };
+        Ok(Self {
+            plan,
+            count: count
+                .try_into()
+                .map_err(|_| "Limite de recorrências atingido.")?,
+            total,
+        })
+    }
+}
+
 impl Plan {
     pub fn amount_at(&self, index: u16) -> i64 {
         let count = i64::from(self.installments.unwrap_or(1));
@@ -157,8 +202,47 @@ pub struct Summary {
     pub categories: Vec<(Category, i64)>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Report {
+    pub start: NaiveDate,
+    pub income: i64,
+    pub expenses: i64,
+    /// Closing balance, including all previous periods.
+    pub balance: i64,
+}
+
+impl Report {
+    fn empty(start: NaiveDate) -> Self {
+        Self {
+            start,
+            income: 0,
+            expenses: 0,
+            balance: 0,
+        }
+    }
+
+    pub fn savings(&self) -> i64 {
+        self.income - self.expenses
+    }
+}
+
+/// Both series run newest first, including periods without entries.
+#[derive(Default)]
+pub struct Reports {
+    pub monthly: Vec<Report>,
+    pub yearly: Vec<Report>,
+}
+
 fn month_start(date: NaiveDate) -> NaiveDate {
     date.with_day(1).expect("valid first day")
+}
+
+pub fn month_end(month: NaiveDate, today: NaiveDate) -> NaiveDate {
+    month_start(month)
+        .checked_add_months(Months::new(1))
+        .and_then(|next| next.pred_opt())
+        .unwrap_or(today)
+        .min(today)
 }
 
 fn label(name: &str) -> Result<String> {
@@ -371,7 +455,9 @@ impl Ledger {
 
 #[derive(Default)]
 struct HistoryIndex {
-    // Dates support month ranges and the five latest expenses across month boundaries.
+    // Only occupied months need a bucket. Closing balances are computed on demand
+    // so backdated entries never require rewriting subsequent months.
+    months: BTreeMap<NaiveDate, Report>,
     expenses: BTreeMap<(NaiveDate, u64), usize>,
     incomes: BTreeMap<(NaiveDate, u64), usize>,
     by_id: HashMap<u64, usize>,
@@ -400,48 +486,99 @@ impl HistoryIndex {
 
     fn insert(&mut self, e: &Entry, pos: usize) {
         self.set_position(e, pos);
+        let start = month_start(e.date);
+        let month = self
+            .months
+            .entry(start)
+            .or_insert_with(|| Report::empty(start));
         if e.category.is_some() {
             self.expense_total += e.amount;
+            month.expenses += e.amount;
         } else {
             self.income_total += e.amount;
+            month.income += e.amount;
         }
     }
 
     fn remove(&mut self, e: &Entry) {
         self.by_id.remove(&e.id);
+        let start = month_start(e.date);
+        let month = self.months.get_mut(&start).expect("indexed month");
         if e.category.is_some() {
             self.expenses.remove(&(e.date, e.id));
             self.expense_total -= e.amount;
+            month.expenses -= e.amount;
         } else {
             self.incomes.remove(&(e.date, e.id));
             self.income_total -= e.amount;
+            month.income -= e.amount;
         }
+        if month.income == 0 && month.expenses == 0 {
+            self.months.remove(&start);
+        }
+    }
+
+    fn reports(&self, ledger: &Ledger, today: NaiveDate) -> Reports {
+        let mut reports = Reports::default();
+        let current = month_start(today);
+        let mut months = self.months.values().copied().peekable();
+        let mut start = months.peek().map_or(current, |m| m.start.min(current));
+        let mut balance = 0;
+        loop {
+            let mut month = months
+                .next_if(|m| m.start == start)
+                .unwrap_or_else(|| Report::empty(start));
+            if start == current {
+                // An imported ledger or a clock change may put entries after today.
+                let next = current + Months::new(1);
+                let future = |dates: &BTreeMap<_, usize>| -> i64 {
+                    dates
+                        .range((today, u64::MAX)..(next, 0))
+                        .map(|(_, i)| ledger.entries[*i].amount)
+                        .sum()
+                };
+                month.income -= future(&self.incomes);
+                month.expenses -= future(&self.expenses);
+            }
+            balance += month.savings();
+            month.balance = balance;
+            reports.monthly.push(month);
+            if reports
+                .yearly
+                .last()
+                .is_none_or(|y| y.start.year() != start.year())
+            {
+                reports
+                    .yearly
+                    .push(Report::empty(start.with_month(1).unwrap()));
+            }
+            let year = reports.yearly.last_mut().unwrap();
+            year.income += month.income;
+            year.expenses += month.expenses;
+            year.balance = balance;
+            if start == current {
+                break;
+            }
+            start = start + Months::new(1);
+        }
+        reports.monthly.reverse();
+        reports.yearly.reverse();
+        reports
     }
 
     fn summary(&self, ledger: &Ledger, as_of: NaiveDate) -> Summary {
         let end = (as_of, u64::MAX);
         let start = (month_start(as_of), 0);
         let entries = &ledger.entries;
-        let future_total = |dates: &BTreeMap<_, usize>| -> i64 {
-            dates.range(end..).map(|(_, i)| entries[*i].amount).sum()
-        };
-        let balance = (self.income_total - future_total(&self.incomes))
-            - (self.expense_total - future_total(&self.expenses));
+        let opening: i64 = self.months.range(..start.0).map(|(_, m)| m.savings()).sum();
         let income = self
             .incomes
             .range(start..=end)
             .map(|(_, i)| entries[*i].amount)
             .sum();
-        let latest = self
-            .expenses
-            .range(..=end)
-            .rev()
-            .take(5)
-            .map(|(_, i)| entries[*i].clone())
-            .collect();
         let mut expenses = 0;
         let mut totals = HashMap::<u64, i64>::new();
-        let recent = self
+        let recent: Vec<_> = self
             .expenses
             .range(start..=end)
             .rev()
@@ -461,11 +598,11 @@ impl HistoryIndex {
             .collect();
         categories.sort_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.name.cmp(&b.name)));
         Summary {
-            balance,
+            balance: opening + (income - expenses),
             expenses,
             income,
+            latest: recent.iter().take(5).cloned().collect(),
             recent,
-            latest,
             categories,
         }
     }
@@ -476,6 +613,7 @@ pub struct Store {
     db: Connection,
     ledger: Ledger,
     history: HistoryIndex,
+    schedule_warning: Option<String>,
     _lock: File,
 }
 
@@ -728,9 +866,10 @@ impl Store {
             ledger,
             history,
             db,
+            schedule_warning: None,
             _lock: lock,
         };
-        store.refresh(now)?;
+        let _ = store.refresh(now);
         Ok(store)
     }
 
@@ -740,6 +879,10 @@ impl Store {
 
     pub fn summary(&self, date: NaiveDate) -> Summary {
         self.history.summary(&self.ledger, date)
+    }
+
+    pub fn reports(&self, today: NaiveDate) -> Reports {
+        self.history.reports(&self.ledger, today)
     }
 
     fn save(&mut self, candidate: Ledger) -> Result<()> {
@@ -780,13 +923,25 @@ impl Store {
     }
 
     fn change(&mut self, edit: impl FnOnce(&mut Ledger) -> Result<()>) -> Result<()> {
+        let _ = self.refresh(today());
         let mut candidate = self.ledger.stage();
-        candidate.reconcile(today())?;
         edit(&mut candidate)?;
         self.append(candidate)
     }
 
+    pub fn schedule_warning(&self) -> Option<&str> {
+        self.schedule_warning.as_deref()
+    }
+
     pub fn refresh(&mut self, now: NaiveDate) -> Result<()> {
+        let result = self.post_due(now);
+        self.schedule_warning = result.as_ref().err().map(|e| {
+            format!("Lançamentos automáticos pendentes. {e} Revise a renda e os compromissos.")
+        });
+        result
+    }
+
+    fn post_due(&mut self, now: NaiveDate) -> Result<()> {
         if !self.ledger.salary_month.is_some_and(|m| m <= now)
             && !self
                 .ledger
@@ -808,6 +963,19 @@ impl Store {
         self.change(|l| {
             let id = l.id()?;
             l.categories.push(Category { id, name });
+            Ok(())
+        })
+    }
+
+    pub fn rename_category(&mut self, id: u64, name: &str) -> Result<()> {
+        let name = label(name)?;
+        self.change(|ledger| {
+            let category = ledger
+                .categories
+                .iter_mut()
+                .find(|category| category.id == id)
+                .ok_or("Categoria não encontrada.")?;
+            category.name = name;
             Ok(())
         })
     }
@@ -836,33 +1004,45 @@ impl Store {
         self.change(|l| l.push_entry(label(name)?, amount, date, None))
     }
 
-    pub fn add_plan(
-        &mut self,
+    pub fn preview_plan(
+        &self,
         name: &str,
         amount: i64,
         category: u64,
         first: NaiveDate,
         installments: Option<u16>,
-    ) -> Result<()> {
+    ) -> Result<PlanPreview> {
+        let mut staged = self.ledger.stage();
+        let plan = Plan {
+            id: staged.id()?,
+            name: label(name)?,
+            category,
+            amount,
+            first,
+            installments,
+            posted: 0,
+        };
+        staged.plans.push(plan.clone());
+        staged.validate()?;
+        PlanPreview::new(plan, today())
+    }
+
+    pub fn add_plan(&mut self, preview: PlanPreview) -> Result<()> {
+        let now = today();
+        let mut plan = preview.plan;
         self.change(|l| {
-            let id = l.id()?;
-            l.plans.push(Plan {
-                id,
-                name: label(name)?,
-                category,
-                amount,
-                first,
-                installments,
-                posted: 0,
-            });
+            plan.id = l.id()?;
+            l.plans.push(plan.clone());
             l.validate()?;
-            l.reconcile(today())?;
+            if PlanPreview::new(plan, now)?.count != preview.count {
+                return Err("Os vencimentos mudaram. Revise a data e salve novamente.".into());
+            }
+            l.reconcile(now)?;
             Ok(())
         })
     }
 
     pub fn delete_entry(&mut self, id: u64) -> Result<()> {
-        self.refresh(today())?;
         let pos = self
             .history
             .by_id
@@ -877,6 +1057,7 @@ impl Store {
         if let Some(moved) = self.ledger.entries.get(pos) {
             self.history.set_position(moved, pos);
         }
+        let _ = self.refresh(today());
         Ok(())
     }
 
@@ -889,27 +1070,39 @@ impl Store {
                 .ok_or("Agendamento não encontrado.")?;
             l.plans.remove(ix);
             Ok(())
-        })
+        })?;
+        let _ = self.refresh(today());
+        Ok(())
     }
 
     pub fn set_settings(&mut self, settings: Settings) -> Result<()> {
-        self.change(|l| {
-            if settings.income == 0 {
-                l.salary_month = None;
-            } else if l.salary_month.is_none() {
-                let month = month_start(today());
-                l.salary_month = Some(match l.last_salary_month.filter(|last| *last >= month) {
-                    Some(last) => last
-                        .checked_add_months(Months::new(1))
-                        .ok_or("Mês fora do intervalo.")?,
-                    None => month,
-                });
-            }
-            l.settings = settings;
-            l.validate()?;
-            l.reconcile(today())?;
-            Ok(())
-        })
+        let now = today();
+        let recovering = self.refresh(now).is_err();
+        let mut candidate = self.ledger.stage();
+        let l = &mut candidate;
+        if settings.income == 0 {
+            l.salary_month = None;
+        } else if l.salary_month.is_none() {
+            let month = month_start(now);
+            l.salary_month = Some(match l.last_salary_month.filter(|last| *last >= month) {
+                Some(last) => last
+                    .checked_add_months(Months::new(1))
+                    .ok_or("Mês fora do intervalo.")?,
+                None => month,
+            });
+        }
+        l.settings = settings;
+        l.validate()?;
+        // While blocked, allow corrections one at a time, even if another
+        // schedule still prevents the entire batch from posting.
+        if !recovering {
+            l.reconcile(now)?;
+        }
+        self.append(candidate)?;
+        if recovering {
+            let _ = self.refresh(now);
+        }
+        Ok(())
     }
 
     pub fn finish_tutorial(&mut self) -> Result<()> {
@@ -948,7 +1141,9 @@ impl Store {
         restored.reconcile(today())?;
         restored.validate()?;
         self.export_backup()?;
-        self.save(restored)
+        self.save(restored)?;
+        self.schedule_warning = None;
+        Ok(())
     }
 }
 
@@ -1057,7 +1252,7 @@ mod tests {
     }
 
     #[test]
-    fn indexed_history_observes_the_report_date_and_keeps_prior_month_expenses() {
+    fn indexed_history_keeps_prior_balance_but_only_shows_selected_month_expenses() {
         let mut ledger = Ledger::default();
         for (description, day, amount, category) in [
             ("Renda", date(2024, 1, 2), 50000, None),
@@ -1081,9 +1276,140 @@ mod tests {
                 .iter()
                 .map(|e| e.name.as_str())
                 .collect::<Vec<_>>(),
-            ["Mercado", "Aluguel"]
+            ["Mercado"]
         );
         assert_eq!(summary.recent.len(), 1);
+    }
+
+    #[test]
+    fn category_rename_preserves_links_and_rejects_collisions_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = today();
+        let mut store = Store::open_in(dir.path(), now).unwrap();
+        store.add_expense("Cinema", 500, now, 1).unwrap();
+        let plan = store
+            .preview_plan("Assinatura", 200, 1, now + Months::new(1), None)
+            .unwrap();
+        store.add_plan(plan).unwrap();
+        store.rename_category(1, "  Diversão  ").unwrap();
+        assert!(store.rename_category(2, " DIVERSÃO ").is_err());
+        assert!(store.rename_category(1, " ").is_err());
+        assert!(store.rename_category(0, "Inválida").is_err());
+        let categories = store.data().categories.clone();
+        drop(store);
+
+        let store = Store::open_in(dir.path(), now).unwrap();
+        assert_eq!(store.data().categories, categories);
+        assert_eq!(store.data().entries[0].category, Some(1));
+        assert_eq!(store.data().plans[0].category, 1);
+        let summary = store.summary(now);
+        let (category, amount) = &summary.categories[0];
+        assert_eq!(
+            (category.id, category.name.as_str(), *amount),
+            (1, "Diversão", 500)
+        );
+    }
+
+    #[test]
+    fn report_dates_cover_leap_months_and_stop_today() {
+        let now = date(2024, 3, 10);
+        assert_eq!(month_end(date(2024, 2, 15), now), date(2024, 2, 29));
+        assert_eq!(month_end(date(2023, 12, 31), now), date(2023, 12, 31));
+        assert_eq!(month_end(date(2024, 3, 1), now), now);
+        assert_eq!(month_end(date(2024, 4, 1), now), now);
+    }
+
+    #[test]
+    fn closing_balances_carry_over_empty_years_and_follow_backdated_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = date(2024, 2, 15);
+        let mut store = Store::open_in(dir.path(), now).unwrap();
+        assert_eq!(
+            store.reports(now).monthly,
+            [Report::empty(date(2024, 2, 1))]
+        );
+        store.add_expense("Mercado", 300, now, 1).unwrap();
+        store.add_income("Extra", 500, date(2024, 1, 10)).unwrap();
+        store
+            .add_income("Salário", 1000, date(2022, 12, 31))
+            .unwrap();
+        let id = store.data().entries.last().unwrap().id;
+        let reports = store.reports(now);
+        assert_eq!(reports.monthly.len(), 15);
+        assert_eq!(reports.monthly[0].savings(), -300);
+        assert_eq!(reports.monthly[1].balance, 1500);
+        assert_eq!(reports.monthly[14].start, date(2022, 12, 1));
+        assert_eq!(
+            reports.yearly,
+            [
+                Report {
+                    start: date(2024, 1, 1),
+                    income: 500,
+                    expenses: 300,
+                    balance: 1200
+                },
+                Report {
+                    start: date(2023, 1, 1),
+                    income: 0,
+                    expenses: 0,
+                    balance: 1000
+                },
+                Report {
+                    start: date(2022, 1, 1),
+                    income: 1000,
+                    expenses: 0,
+                    balance: 1000
+                },
+            ]
+        );
+        for report in reports.monthly {
+            let summary = store.summary(month_end(report.start, now));
+            assert_eq!(
+                (summary.income, summary.expenses, summary.balance),
+                (report.income, report.expenses, report.balance)
+            );
+        }
+        store.delete_entry(id).unwrap();
+        assert_eq!(store.reports(now).monthly.len(), 2);
+        assert_eq!(store.reports(now).yearly[0].balance, 200);
+    }
+
+    #[test]
+    fn current_reports_exclude_future_entries_and_show_five_latest_expenses() {
+        let mut ledger = Ledger::default();
+        let now = date(2024, 2, 15);
+        for amount in 1..=6 {
+            ledger
+                .push_entry("Despesa".into(), amount, now, Some(1))
+                .unwrap();
+        }
+        ledger
+            .push_entry("Despesa".into(), 100, date(2024, 2, 16), Some(1))
+            .unwrap();
+        ledger
+            .push_entry("Renda".into(), 200, date(2024, 2, 29), None)
+            .unwrap();
+        ledger
+            .push_entry("Extra".into(), 300, date(2024, 3, 1), None)
+            .unwrap();
+        let history = HistoryIndex::build(&ledger.entries);
+        let reports = history.reports(&ledger, now);
+        assert_eq!(
+            reports.monthly,
+            [Report {
+                start: date(2024, 2, 1),
+                income: 0,
+                expenses: 21,
+                balance: -21,
+            }]
+        );
+        assert_eq!(reports.yearly[0].savings(), -21);
+        let summary = history.summary(&ledger, now);
+        assert_eq!(summary.recent.len(), 6);
+        assert_eq!(
+            summary.latest.iter().map(|e| e.amount).collect::<Vec<_>>(),
+            [6, 5, 4, 3, 2]
+        );
     }
 
     #[test]
@@ -1126,5 +1452,106 @@ mod tests {
         settings.income = 600000;
         store.set_settings(settings).unwrap();
         assert!(store.data().entries.is_empty());
+    }
+
+    #[test]
+    fn strict_date_and_preview_guard_against_accidental_backdating() {
+        for invalid in [
+            "1/01/2026",
+            "01/1/2026",
+            "01/01/26",
+            "01/01/0000",
+            "29/02/2026",
+            " 01/01/2026",
+        ] {
+            assert!(parse_date(invalid).is_err(), "{invalid}");
+        }
+        let first = parse_date("01/01/0026").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path(), today()).unwrap();
+        let preview = store.preview_plan("Mensal", 3, 1, first, None).unwrap();
+        let preview = PlanPreview::new(preview.plan, date(2026, 1, 1)).unwrap();
+        assert_eq!((preview.count, preview.total), (24001, 72003));
+        assert!(store.data().entries.is_empty());
+        assert!(store.data().plans.is_empty());
+        assert!(
+            store
+                .preview_plan("Parcela", 100, 1, first, Some(0))
+                .is_err()
+        );
+        let p = store
+            .preview_plan("Parcela", 100, 1, date(2024, 1, 31), Some(3))
+            .unwrap()
+            .plan;
+        for (day, count, total) in [
+            (date(2024, 1, 30), 0, 0),
+            (date(2024, 2, 28), 1, 34),
+            (date(2024, 2, 29), 2, 67),
+            (date(2024, 3, 30), 2, 67),
+            (date(2025, 1, 1), 3, 100),
+        ] {
+            let preview = PlanPreview::new(p.clone(), day).unwrap();
+            assert_eq!((preview.count, preview.total), (count, total));
+        }
+    }
+
+    #[test]
+    fn failed_salary_batch_allows_correction_and_retries_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = today();
+        let mut store = Store::open_in(dir.path(), now).unwrap();
+        store.add_income("Saldo", 1, now).unwrap();
+        let original = store.data().entries[0].clone();
+        let mut candidate = store.ledger.stage();
+        candidate.settings.income = i64::MAX;
+        candidate.settings.pay_day = 1;
+        candidate.salary_month = Some(month_start(now));
+        store.append(candidate).unwrap();
+        drop(store);
+
+        let mut store = Store::open_in(dir.path(), now).unwrap();
+        assert!(
+            store
+                .schedule_warning()
+                .unwrap()
+                .contains("limite monetário")
+        );
+        assert_eq!(store.data().entries, [original.clone()]);
+        store.add_category("Ainda editável").unwrap();
+        let mut settings = store.data().settings.clone();
+        settings.income = 50;
+        store.set_settings(settings).unwrap();
+        assert!(store.schedule_warning().is_none());
+        drop(store);
+
+        let store = Store::open_in(dir.path(), now).unwrap();
+        assert_eq!(store.data().entries.len(), 2);
+        assert!(store.data().entries.contains(&original));
+        assert_eq!(store.summary(now).balance, 51);
+    }
+
+    #[test]
+    fn failed_expense_batch_allows_cancellation_without_losing_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = today();
+        let mut store = Store::open_in(dir.path(), now).unwrap();
+        store.add_expense("Original", 1, now, 1).unwrap();
+        let plan = store
+            .preview_plan("Mensal", i64::MAX, 1, now, None)
+            .unwrap()
+            .plan;
+        let mut candidate = store.ledger.stage();
+        let id = candidate.id().unwrap();
+        candidate.plans.push(plan);
+        store.append(candidate).unwrap();
+        drop(store);
+
+        let mut store = Store::open_in(dir.path(), now).unwrap();
+        assert!(store.schedule_warning().is_some());
+        assert_eq!(store.data().plans[0].posted, 0);
+        store.delete_plan(id).unwrap();
+        assert!(store.schedule_warning().is_none());
+        assert_eq!(store.summary(now).expenses, 1);
+        assert!(store.data().plans.is_empty());
     }
 }

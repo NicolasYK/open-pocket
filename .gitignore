@@ -3,3 +3,7 @@
 /open-pocket*.json
 /open-pocket*.sqlite*
 /open-pocket*.lock
+/referencia/
+/AGENTS.md
+/.serena/
+/.impeccable/
