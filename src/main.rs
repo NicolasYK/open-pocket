@@ -1,8 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[cfg(target_os = "linux")]
+mod app_icon;
 mod design;
 mod editor;
 mod finance;
 mod pages;
+mod period;
 use chrono::{Datelike, NaiveDate};
 use design::*;
 use finance::{Store, Summary, Theme, today};
@@ -31,17 +34,23 @@ enum Page {
     Expenses,
     Categories,
     Plans,
+    Reports,
+    Calendar,
+    Tutorial,
     Settings,
     About,
     Notes,
 }
 impl Page {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 10] = [
         Self::Home,
         Self::Expenses,
         Self::Categories,
         Self::Plans,
+        Self::Reports,
+        Self::Calendar,
         Self::Settings,
+        Self::Tutorial,
         Self::About,
         Self::Notes,
     ];
@@ -51,6 +60,9 @@ impl Page {
             Self::Expenses => "Despesas",
             Self::Categories => "Categorias",
             Self::Plans => "Recorrentes",
+            Self::Reports => "Relatórios",
+            Self::Calendar => "Calendário",
+            Self::Tutorial => "Tutorial",
             Self::Settings => "Configurações",
             Self::About => "Sobre",
             Self::Notes => "Notas de atualização",
@@ -62,6 +74,9 @@ impl Page {
             Self::Expenses => "expenses",
             Self::Categories => "category",
             Self::Plans => "repeat",
+            Self::Reports => "reports",
+            Self::Calendar => "calendar-page",
+            Self::Tutorial => "guide",
             Self::Settings => "settings",
             Self::About => "about",
             Self::Notes => "notes",
@@ -73,7 +88,10 @@ enum Form {
     Expense,
     Income,
     Category,
+    Rename(u64),
     Plan,
+    ConfirmPlan(finance::PlanPreview),
+    Calendar(i32),
     Settings,
     Tutorial(usize),
     Delete(u64, bool),
@@ -83,6 +101,15 @@ struct Pocket {
     store: Store,
     sum: Summary,
     date: NaiveDate,
+    clock: NaiveDate,
+    reports: finance::Reports,
+    report_year: i32,
+    annual: bool,
+    receipts: bool,
+    prefs: Vec<Entity<InputState>>,
+    last_day: bool,
+    search: Entity<InputState>,
+    overlay: FocusHandle,
     page: Page,
     form: Option<Form>,
     fields: Vec<Entity<InputState>>,
@@ -124,14 +151,17 @@ impl Pocket {
                 if weak
                     .update(cx, |this, cx| {
                         let now = today();
-                        if now != this.date {
-                            match this.store.refresh(now) {
-                                Ok(()) => {
-                                    this.date = now;
-                                    this.sync();
-                                }
-                                Err(e) => this.notice = e,
+                        if now != this.clock {
+                            this.date = if this.date == this.clock {
+                                now
+                            } else {
+                                finance::month_end(this.date, now)
+                            };
+                            this.clock = now;
+                            if let Err(e) = this.store.refresh(now) {
+                                this.notice = e;
                             }
+                            this.sync();
                             cx.notify();
                         }
                     })
@@ -142,7 +172,29 @@ impl Pocket {
             }
         })
         .detach();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar lançamento"));
+        cx.subscribe(
+            &search,
+            |s, _, _: &gpui_component::input::InputEvent, cx| {
+                s.shown = 50;
+                cx.notify()
+            },
+        )
+        .detach();
+        let overlay = cx.focus_handle();
+        if first {
+            window.focus(&overlay);
+        }
         Self {
+            overlay,
+            search,
+            prefs: Self::preferences(&store, window, cx),
+            last_day: store.data().settings.pay_day == 0,
+            clock: date,
+            reports: store.reports(date),
+            report_year: date.year(),
+            annual: false,
+            receipts: false,
             store,
             sum,
             date,
@@ -163,8 +215,15 @@ impl Pocket {
     }
     fn sync(&mut self) {
         self.sum = self.store.summary(self.date);
+        self.reports = self.store.reports(self.clock);
     }
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.form.is_some() {
+            return;
+        }
+        if matches!(page, Page::Reports | Page::Calendar) {
+            self.report_year = self.date.year();
+        }
         self.page = page;
         self.notice.clear();
         self.form = None;
@@ -190,28 +249,41 @@ impl Pocket {
             ),
         })
     }
-    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let nav = |page: Page, cx: &mut Context<Self>| {
             let active = self.page == page;
             row()
                 .id(page.icon())
-                .tab_stop(true)
-                .h(px(43.))
+                .tab_stop(self.form.is_none())
+                .h(px(40.))
                 .rounded(px(8.))
                 .px(px(13.))
                 .gap(px(12.))
                 .cursor_pointer()
                 .when(active, |s| {
-                    s.bg(rgb(0x2a5855)).font_weight(FontWeight::SEMIBOLD)
+                    s.bg(rgb(c.wash))
+                        .text_color(rgb(c.accent))
+                        .font_weight(FontWeight::SEMIBOLD)
                 })
-                .hover(|s| s.bg(rgb(0x2a5855)))
-                .focus(|s| s.border_1().border_color(rgb(0xc0eabf)))
+                .hover(|s| s.bg(rgb(c.wash)))
+                .focus(|s| s.border_1().border_color(rgb(c.accent)))
                 .child(icon(
-                    page.icon(),
-                    19.,
-                    if active { 0xcef1ca } else { 0xadccc5 },
+                    match page {
+                        Page::Calendar => "calendar",
+                        Page::Tutorial => "guide",
+                        _ => page.icon(),
+                    },
+                    18.,
+                    if active { c.accent } else { c.sub },
                 ))
-                .child(page.title())
+                .when(page == Page::Notes, |s| {
+                    s.border_t_1().border_color(rgb(c.line))
+                })
+                .child(if page == Page::Notes {
+                    format!("Versão {VERSION}     ›")
+                } else {
+                    page.title().into()
+                })
                 .on_click(cx.listener(move |app, _, _, cx| app.go(page, cx)))
                 .on_key_down(cx.listener(move |app, e: &KeyDownEvent, _, cx| {
                     if e.keystroke.key == "enter" {
@@ -220,11 +292,13 @@ impl Pocket {
                 }))
         };
         col()
-            .w(px(212.))
+            .w(px(220.))
             .h_full()
             .flex_none()
-            .bg(rgb(0x163f40))
-            .text_color(rgb(0xecf6f1))
+            .bg(rgb(c.card))
+            .border_r_1()
+            .border_color(rgb(c.line))
+            .text_color(rgb(c.ink))
             .text_size(px(15.))
             .px(px(12.))
             .py(px(32.))
@@ -233,33 +307,32 @@ impl Pocket {
                 row()
                     .pl(px(8.))
                     .gap(px(10.))
-                    .mb(px(41.))
-                    .child(icon("pocket", 33., 0xc0eabf))
-                    .child(label("Open Pocket", 21., 0xffffff).font_weight(FontWeight::BOLD)),
+                    .mb(px(28.))
+                    .child(brand(34.))
+                    .child(label("Open Pocket", 19., c.ink).font_weight(FontWeight::BOLD)),
             )
-            .children(Page::ALL[..4].iter().map(|p| nav(*p, cx)))
+            .children(Page::ALL[..6].iter().map(|p| nav(*p, cx)))
             .child(div().flex_1())
-            .children(Page::ALL[4..].iter().map(|p| nav(*p, cx)))
+            .children(Page::ALL[6..].iter().map(|p| nav(*p, cx)))
     }
     fn render_main(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> Div {
-        let subtitle = match self.page {
-            Page::Home | Page::Expenses | Page::Categories | Page::Plans => format!(
-                "{} de {}",
-                MONTHS[self.date.month0() as usize],
-                self.date.year()
-            ),
-            Page::Settings => "Renda, aparência e arquivos locais".into(),
-            Page::About => "Open Pocket".into(),
-            Page::Notes => "Histórico de versões".into(),
-        };
-        let mut header = row().h(px(73.)).w_full().justify_between().gap_3().child(
-            col()
-                .gap_1()
-                .child(label(self.page.title(), 33., c.ink).font_weight(FontWeight::BOLD))
-                .child(label(subtitle, 16., c.sub)),
-        );
+        let mut header = row()
+            .min_h(px(44.))
+            .w_full()
+            .flex_wrap()
+            .gap_3()
+            .child(label(self.page.title(), 30., c.ink).font_weight(FontWeight::BOLD))
+            .child(div().flex_1());
+        if matches!(self.page, Page::Home | Page::Expenses | Page::Categories) {
+            header = header.child(self.period_picker(c, cx));
+        }
+        if self.page == Page::Calendar || (self.page == Page::Reports && !self.annual) {
+            header = header.child(self.year_picker(c, cx));
+        }
         let action = match self.page {
-            Page::Home | Page::Expenses => Some(("+   Nova despesa", Form::Expense)),
+            Page::Home | Page::Expenses | Page::Reports | Page::Calendar | Page::Tutorial => {
+                Some(("+   Nova despesa", Form::Expense))
+            }
             Page::Categories => Some(("+   Nova categoria", Form::Category)),
             Page::Plans => Some(("+   Novo compromisso", Form::Plan)),
             _ => None,
@@ -274,6 +347,9 @@ impl Pocket {
             );
         }
         let mut body = col().p(px(32.)).gap(px(24.)).child(header);
+        if let Some(msg) = self.store.schedule_warning() {
+            body = body.child(label(msg.to_owned(), 15., c.negative));
+        }
         if !self.notice.is_empty() {
             body = body.child(
                 c.note(self.notice.clone())
@@ -285,8 +361,11 @@ impl Pocket {
         body.child(match self.page {
             Page::Home => self.home(c, w, cx),
             Page::Expenses => self.expenses(c, cx),
-            Page::Categories => self.categories(c),
+            Page::Categories => self.categories(c, cx),
+            Page::Calendar => self.calendar_page(c, cx),
+            Page::Tutorial => self.guide(c, cx),
             Page::Plans => self.plans(c, cx),
+            Page::Reports => self.report_list(c, cx),
             Page::Settings => self.settings(c, cx),
             Page::About => self.about(c, cx),
             Page::Notes => self.notes(c),
@@ -295,14 +374,15 @@ impl Pocket {
 }
 impl Render for Pocket {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = self.palette(w);
+        let mut c = self.palette(w);
+        c.interactive = self.form.is_none();
         let base = row()
             .size_full()
             .items_start()
             .bg(rgb(c.bg))
             .text_color(rgb(c.ink))
             .font_family("Source Sans 3")
-            .child(self.sidebar(cx))
+            .child(self.sidebar(c, cx))
             .child(
                 div()
                     .id(("page", self.page as usize))
@@ -313,11 +393,24 @@ impl Render for Pocket {
                     .child(self.render_main(c, w, cx)),
             );
         if let Some(kind) = self.form.clone() {
-            div()
-                .size_full()
-                .relative()
-                .child(base.occlude())
-                .child(self.dialog(kind, c, cx))
+            div().size_full().relative().child(base.occlude()).child(
+                self.dialog(
+                    kind,
+                    Colors {
+                        interactive: true,
+                        ..c
+                    },
+                    cx,
+                )
+                .track_focus(&self.overlay)
+                .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
+                    if e.keystroke.key == "escape" && !matches!(s.form, Some(Form::Tutorial(_))) {
+                        s.form = None;
+                        s.fields.clear();
+                        cx.notify();
+                    }
+                })),
+            )
         } else {
             div().size_full().child(base)
         }
@@ -340,6 +433,7 @@ fn main() {
                 size(px(1280.), px(800.)),
                 cx,
             ))),
+            app_id: Some("open-pocket".into()),
             window_min_size: Some(size(px(790.), px(560.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Open Pocket".into()),
@@ -349,6 +443,8 @@ fn main() {
         };
         cx.open_window(options, |w, cx| match Store::open() {
             Ok(store) => {
+                #[cfg(target_os = "linux")]
+                let _ = app_icon::set();
                 editor::apply_theme(&store.data().settings.theme, w, cx);
                 let app = cx.new(|cx| Pocket::new(store, w, cx));
                 cx.new(|cx| Root::new(app, w, cx))

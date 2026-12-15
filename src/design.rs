@@ -10,7 +10,9 @@ impl AssetSource for Assets {
         } }
         Ok(icons!(
             "pocket", "home", "expenses", "category", "repeat", "settings", "about", "notes",
-            "basket", "transit", "wifi", "meal", "coffee", "health", "leisure"
+            "basket", "transit", "wifi", "meal", "coffee", "health", "leisure", "reports",
+            "calendar", "left", "right", "plus", "other", "income", "check", "down", "trash",
+            "guide", "house", "edit", "bank", "download", "close"
         ))
     }
     fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
@@ -26,6 +28,7 @@ pub fn icon(name: &'static str, size: f32, color: u32) -> Svg {
 }
 #[derive(Clone, Copy)]
 pub struct Colors {
+    pub interactive: bool,
     pub bg: u32,
     pub card: u32,
     pub ink: u32,
@@ -33,28 +36,45 @@ pub struct Colors {
     pub line: u32,
     pub wash: u32,
     pub accent: u32,
+    pub negative: u32,
+    pub income: u32,
+    pub expense: u32,
+    pub balance: u32,
+    pub control: u32,
 }
 impl Colors {
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
-                bg: 0x142321,
-                card: 0x1d302d,
-                ink: 0xf0f6f2,
-                sub: 0xb5c8c1,
-                line: 0x39504a,
-                wash: 0x2b4540,
-                accent: 0x9adbc6,
+                interactive: true,
+                bg: 0x141a20,
+                card: 0x1d252d,
+                ink: 0xf1f5f7,
+                sub: 0xb1c1cc,
+                line: 0x35414c,
+                wash: 0x1b4037,
+                accent: 0x74d8af,
+                negative: 0xf29072,
+                income: 0x56bf98,
+                expense: 0xf29072,
+                balance: 0x96a6ff,
+                control: 0x8196a6,
             }
         } else {
             Self {
-                bg: 0xf5f7f5,
+                interactive: true,
+                bg: 0xf5f6f8,
                 card: 0xffffff,
-                ink: 0x173635,
-                sub: 0x526862,
-                line: 0xdce5e0,
-                wash: 0xe5f2eb,
-                accent: 0x11685c,
+                ink: 0x17242d,
+                sub: 0x576575,
+                line: 0xdfe3e9,
+                wash: 0xe4f2ec,
+                accent: 0x106b51,
+                negative: 0xad422e,
+                income: 0x168461,
+                expense: 0xcf6045,
+                balance: 0x495dbc,
+                control: 0x72808b,
             }
         }
     }
@@ -65,14 +85,14 @@ impl Colors {
             .border_1()
             .border_color(rgb(self.line))
             .rounded(px(12.))
-            .p(px(24.))
+            .p(px(22.))
             .gap(px(16.))
     }
     pub fn note(self, s: impl Into<SharedString>) -> Div {
-        label(s, 14., self.sub)
+        label(s, 15., self.sub)
     }
     pub fn title(self, s: impl Into<SharedString>) -> Div {
-        label(s, 21., self.ink).font_weight(FontWeight::BOLD)
+        label(s, 20., self.ink).font_weight(FontWeight::BOLD)
     }
 }
 pub fn col() -> Div {
@@ -115,19 +135,28 @@ pub fn button<T: 'static>(
     let click = handler.clone();
     row()
         .id(id)
-        .tab_stop(true)
+        .tab_stop(c.interactive)
         .cursor_pointer()
         .rounded(px(8.))
         .px(px(14.))
         .min_h(px(40.))
         .justify_center()
-        .bg(rgb(if primary { 0x11685c } else { c.wash }))
-        .text_color(rgb(if primary { 0xffffff } else { c.accent }))
+        .border_1()
+        .border_color(rgb(if primary { c.accent } else { c.control }))
+        .bg(rgb(if primary { c.accent } else { c.wash }))
+        .text_color(rgb(if primary { c.card } else { c.accent }))
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(14.))
         .child(title.into())
-        .hover(move |s| s.bg(rgb(if primary { 0x0d574e } else { c.line })))
-        .focus(|s| s.border_2().border_color(rgb(0x80b99d)))
+        .hover(move |s| s.bg(rgb(if primary { c.ink } else { c.line })))
+        .focus(move |s| {
+            s.shadow(vec![BoxShadow {
+                color: rgb(c.balance).into(),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(3.),
+            }])
+        })
         .on_click(cx.listener(move |v, _, w, cx| click(v, w, cx)))
         .on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
             if matches!(e.keystroke.key.as_str(), "enter" | "space") {
@@ -135,4 +164,19 @@ pub fn button<T: 'static>(
                 cx.stop_propagation();
             }
         }))
+}
+
+pub fn brand(size: f32) -> Img {
+    use std::sync::{Arc, OnceLock};
+    static LOGO: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    let data = LOGO.get_or_init(|| {
+        let mut pixels = image::load_from_memory(include_bytes!("../assets/pocket.png"))
+            .expect("Logo PNG")
+            .into_rgba8();
+        for p in pixels.pixels_mut() {
+            p.0.swap(0, 2)
+        }
+        Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+    });
+    img(data.clone()).size(px(size))
 }

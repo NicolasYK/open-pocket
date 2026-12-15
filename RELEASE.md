@@ -1,24 +1,24 @@
-## Open Pocket 0.1.0
+## Open Pocket 0.2.0
 
-Primeira versão do gerenciador financeiro pessoal em português.
+Escolha o arquivo do seu sistema e salve-o em uma pasta com permissão de escrita. Para atualizar a versão 0.1.0, exporte um backup, feche o aplicativo e substitua apenas o executável. O banco anterior continua compatível.
 
-### Novidades
+- **Windows 64 bits** — abra `open-pocket-windows-x86_64.exe`.
+- **Ubuntu Desktop 64 bits** — permita a execução de `open-pocket-ubuntu-x86_64` em Propriedades → Permissões.
 
-- Visão geral com saldo acumulado, renda mensal e distribuição dos gastos por categoria.
-- Registro de receitas e despesas, categorias personalizadas e histórico mensal.
-- Recorrências mensais e compras parceladas, com divisão exata dos centavos.
-- Renda automática, reserva de emergência e backup local.
+## Novidades
 
-### Qualidade de vida
+- Consulte meses anteriores no calendário. O gráfico de seis meses compara receitas e despesas com o saldo acumulado.
+- Confira os relatórios mensais e anuais. A economia mostra a diferença entre receitas e despesas. O saldo final inclui os períodos anteriores.
+- Pesquise lançamentos, confira receitas avulsas e renomeie categorias sem perder o histórico.
 
-Tutorial com opção de pular, temas claro, escuro e do sistema e consulta manual de atualizações.
+## Interface e uso diário
 
-### Correções verificadas durante o desenvolvimento
+- Nova marca, ícones e navegação, com maior contraste nos temas claro e escuro.
+- Renda, dia de recebimento, reserva e tema podem ser alterados diretamente em Configurações.
+- O tutorial pode ser consultado pela barra lateral.
 
-- Os totais consideram a data do lançamento. O histórico inicial preserva as últimas despesas na virada do mês.
-- A gravação de uma despesa atualiza o índice financeiro sem copiar todos os registros anteriores.
-- Os cartões da tela inicial exibem as cinco despesas completas em uma janela de 1280 × 800.
+## Correções
 
-### Como abrir
-
-Escolha o arquivo com o nome do seu sistema e guarde-o em uma pasta onde você possa salvar arquivos. No Windows, abra o arquivo `.exe`. No Ubuntu Desktop x86-64, habilite a permissão de execução nas propriedades do arquivo e abra-o. Para atualizar, feche o aplicativo e substitua o executável na mesma pasta.
+- Vencimentos retroativos em lote passam por confirmação antes do registro.
+- Uma falha no processamento automático de valores extremos permite abrir a base e corrigir os dados.
+- O cálculo da parcela média arredonda os centavos e a busca anterior deixa de esconder registros em atalhos do histórico.

@@ -4032,12 +4032,14 @@ dependencies = [
 
 [[package]]
 name = "open-pocket"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "embed-resource",
  "gpui",
  "gpui-component",
+ "image",
  "libc",
  "rusqlite",
  "semver",
@@ -4045,6 +4047,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "ureq",
+ "x11rb",
 ]
 
 [[package]]
