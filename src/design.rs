@@ -12,7 +12,7 @@ impl AssetSource for Assets {
             "pocket", "home", "expenses", "category", "repeat", "settings", "about", "notes",
             "basket", "transit", "wifi", "meal", "coffee", "health", "leisure", "reports",
             "calendar", "left", "right", "plus", "other", "income", "check", "down", "trash",
-            "guide", "house", "edit", "bank", "download", "close"
+            "custom", "guide", "house", "edit", "bank", "download", "close"
         ))
     }
     fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
@@ -135,26 +135,27 @@ pub fn button<T: 'static>(
     let click = handler.clone();
     row()
         .id(id)
+        .tab_index(0)
         .tab_stop(c.interactive)
         .cursor_pointer()
-        .rounded(px(8.))
+        .rounded(px(9.))
         .px(px(14.))
         .min_h(px(40.))
         .justify_center()
         .border_1()
         .border_color(rgb(if primary { c.accent } else { c.control }))
-        .bg(rgb(if primary { c.accent } else { c.wash }))
-        .text_color(rgb(if primary { c.card } else { c.accent }))
+        .bg(rgb(if primary { c.accent } else { c.card }))
+        .text_color(rgb(if primary { c.card } else { c.ink }))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(14.))
+        .text_size(px(15.))
         .child(title.into())
-        .hover(move |s| s.bg(rgb(if primary { c.ink } else { c.line })))
+        .hover(move |s| s.bg(rgb(if primary { c.ink } else { c.wash })))
         .focus(move |s| {
-            s.shadow(vec![BoxShadow {
+            s.border_color(rgb(c.balance)).shadow(vec![BoxShadow {
                 color: rgb(c.balance).into(),
                 offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(3.),
+                blur_radius: px(1.),
+                spread_radius: px(2.),
             }])
         })
         .on_click(cx.listener(move |v, _, w, cx| click(v, w, cx)))

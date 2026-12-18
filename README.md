@@ -1,8 +1,22 @@
-# Open Pocket 0.2.0
+# Open Pocket
 
 Organize as finanças pessoais em uma pasta. O Open Pocket mostra quanto entrou, quanto saiu e quais categorias concentraram os gastos do mês. Os lançamentos ficam em um banco SQLite ao lado do executável.
 
 ![Tela inicial do Open Pocket com dados ilustrativos](docs/visao-geral.png)
+
+## O que mudou na 0.3.0
+
+A branch `dev` contém a versão em desenvolvimento. Os links de download levam à última versão publicada. Para experimentar as novidades, siga as instruções de compilação abaixo.
+
+![Tutorial da 0.3.0 com exemplo de receitas, despesas e economia mensal](docs/tutorial.png)
+
+O tutorial tem seis etapas. Selecione uma delas na barra lateral do guia ou avance com **Próximo**. Em **Configurações**, os campos monetários mostram o prefixo R$ e o recebimento permite escolher um dia específico ou o último dia do mês.
+
+![Escolha do ícone, remoção e transferência de uma categoria](docs/categorias.gif)
+
+Em **Categorias**, clique no lápis para mudar o nome, escolher entre 12 ícones ou remover a categoria. Se houver despesas ou compromissos, escolha outra categoria antes de clicar em **Transferir e remover**. O histórico é mantido. Para excluir a última categoria, crie outra primeiro.
+
+**Antes de testar a 0.3.0**, exporte um backup e use uma cópia da pasta de dados. O banco é atualizado automaticamente na primeira abertura e a 0.2.0 não consegue abrir o novo formato.
 
 ## Baixar e abrir
 
@@ -54,7 +68,7 @@ sudo apt install meson ninja-build bison m4 curl build-essential clang cmake pkg
 Nos dois sistemas, execute os comandos abaixo no terminal.
 
 ```sh
-git clone https://github.com/NicolasYK/open-pocket.git
+git clone --branch dev https://github.com/NicolasYK/open-pocket.git
 cd open-pocket
 cargo run --locked --release
 ```

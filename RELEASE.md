@@ -1,24 +1,24 @@
-## Open Pocket 0.2.0
+## Open Pocket 0.3.0
 
-Escolha o arquivo do seu sistema e salve-o em uma pasta com permissão de escrita. Para atualizar a versão 0.1.0, exporte um backup, feche o aplicativo e substitua apenas o executável. O banco anterior continua compatível.
+Versão em desenvolvimento para Windows e Ubuntu Desktop de 64 bits. A distribuição mantém um único executável por sistema.
 
-- **Windows 64 bits** — abra `open-pocket-windows-x86_64.exe`.
-- **Ubuntu Desktop 64 bits** — permita a execução de `open-pocket-ubuntu-x86_64` em Propriedades → Permissões.
+### Novidades
 
-## Novidades
+- O tutorial reúne seis etapas com exemplos em reais. É possível pular a apresentação inicial, consultar cada etapa pela barra lateral e rever o guia em Sobre.
+- Escolha entre 12 ícones ao criar ou editar uma categoria.
+- Para remover uma categoria, clique no lápis e em **Remover**. Se houver despesas ou compromissos associados, escolha um destino e confirme a transferência. Os valores, as datas e o histórico são preservados. É necessário manter pelo menos uma categoria.
 
-- Consulte meses anteriores no calendário. O gráfico de seis meses compara receitas e despesas com o saldo acumulado.
-- Confira os relatórios mensais e anuais. A economia mostra a diferença entre receitas e despesas. O saldo final inclui os períodos anteriores.
-- Pesquise lançamentos, confira receitas avulsas e renomeie categorias sem perder o histórico.
+### Melhorias
 
-## Interface e uso diário
+- O seletor de mês tem navegação por ano, destaque para o período selecionado e atalho para o mês atual.
+- As preferências agrupam as opções de recebimento e aparência. Os campos de renda e reserva exibem o prefixo R$ e os valores em formato brasileiro.
+- Os botões têm foco visível pelo teclado e as ações de remoção são identificadas em vermelho.
 
-- Nova marca, ícones e navegação, com maior contraste nos temas claro e escuro.
-- Renda, dia de recebimento, reserva e tema podem ser alterados diretamente em Configurações.
-- O tutorial pode ser consultado pela barra lateral.
+### Correções
 
-## Correções
+- Renomear uma categoria antiga preserva os ícones automáticos das despesas.
+- A transferência de categoria é feita em uma única transação. Se houver erro, as alterações são revertidas.
 
-- Vencimentos retroativos em lote passam por confirmação antes do registro.
-- Uma falha no processamento automático de valores extremos permite abrir a base e corrigir os dados.
-- O cálculo da parcela média arredonda os centavos e a busca anterior deixa de esconder registros em atalhos do histórico.
+### Compatibilidade com a versão anterior
+
+Exporte um backup na versão anterior e feche o aplicativo antes de trocar o executável. A primeira abertura da 0.3.0 atualiza o banco local para armazenar os ícones. A 0.2.0 não abre o banco atualizado. Guarde uma cópia anterior caso precise voltar. Os backups JSON da 0.2.0 podem ser restaurados na 0.3.0.

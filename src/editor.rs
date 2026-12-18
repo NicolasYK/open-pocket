@@ -15,10 +15,12 @@ pub fn apply_theme(t: &Theme, w: &mut Window, cx: &mut App) {
         Theme::Light => gpui_component::Theme::change(ThemeMode::Light, Some(w), cx),
         Theme::Dark => gpui_component::Theme::change(ThemeMode::Dark, Some(w), cx),
     }
-    gpui_component::Theme::global_mut(cx).colors.input = rgb(0x75808c).into();
+    let theme = gpui_component::Theme::global_mut(cx);
+    theme.colors.input = rgb(0x75808c).into();
+    theme.colors.ring = rgb(Colors::new(theme.is_dark()).ink).into();
 }
 fn amount_input(n: i64) -> String {
-    format!("{},{:02}", n / 100, n % 100)
+    finance::brl(n).trim_start_matches("R$ ").to_owned()
 }
 impl Pocket {
     pub(super) fn preferences(
@@ -33,7 +35,19 @@ impl Pocket {
             amount_input(s.reserve),
         ]
         .into_iter()
-        .map(|v| cx.new(|cx| InputState::new(w, cx).default_value(v)))
+        .map(|v| {
+            let field = cx.new(|cx| InputState::new(w, cx).default_value(v));
+            cx.subscribe(
+                &field,
+                |_, _, event: &gpui_component::input::InputEvent, cx| {
+                    if matches!(event, gpui_component::input::InputEvent::Change) {
+                        cx.notify()
+                    }
+                },
+            )
+            .detach();
+            field
+        })
         .collect()
     }
     pub(super) fn save_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -85,6 +99,12 @@ impl Pocket {
             .first()
             .map(|v| v.id)
             .unwrap_or(0);
+        self.chosen_icon = match kind {
+            Form::Rename(id) => self.selected_symbol(Some(id)),
+            Form::Category => Some("custom"),
+            _ => None,
+        };
+        self.destination = None;
         self.fields = values
             .into_iter()
             .map(|v| cx.new(|cx| InputState::new(w, cx).default_value(v)))
@@ -163,12 +183,16 @@ impl Pocket {
                     self.store.add_plan(preview)?;
                     Ok("Compromisso salvo.")
                 }
+                Form::RemoveCategory(id, _, _) => {
+                    self.store.remove_category(id, self.destination)?;
+                    Ok("Categoria removida. Os lançamentos foram preservados.")
+                }
                 Form::Rename(id) => {
-                    self.store.rename_category(id, &values[0])?;
+                    self.store.edit_category(id, &values[0], self.chosen_icon)?;
                     Ok("Categoria atualizada.")
                 }
                 Form::Category => {
-                    self.store.add_category(&values[0])?;
+                    self.store.create_category(&values[0], self.chosen_icon)?;
                     Ok("Categoria criada.")
                 }
                 Form::Settings => {
@@ -228,8 +252,90 @@ impl Pocket {
         col()
             .gap_1()
             .child(label(title.to_owned(), 14., c.ink).font_weight(FontWeight::SEMIBOLD))
-            .child(Input::new(&self.fields[i]))
+            .child(Input::new(&self.fields[i]).min_h(px(40.)))
     }
+    fn category_editor(&self, kind: &Form, c: Colors, cx: &mut Context<Self>) -> Div {
+        let mut form = col()
+            .gap_4()
+            .child(self.field(0, "Nome", c))
+            .child(label("Ícone", 14., c.ink).font_weight(FontWeight::SEMIBOLD));
+        let displayed = self.chosen_icon.unwrap_or_else(|| match kind {
+            Form::Rename(id) => self.category_icon(Some(*id)),
+            _ => "custom",
+        });
+        let mut choices = col().gap_2();
+        for chunk in finance::CATEGORY_ICONS.chunks(6) {
+            let mut line = row().gap_2();
+            for &symbol in chunk {
+                let active = symbol == displayed;
+                let id = SharedString::from(format!("icon-{symbol}"));
+                let choice = button(id, "", active, c, cx, move |s, _, cx| {
+                    s.chosen_icon = Some(symbol);
+                    cx.notify()
+                })
+                .px_0()
+                .flex_1();
+                line = line.child(choice.child(icon(
+                    symbol,
+                    21.,
+                    if active { c.card } else { c.ink },
+                )));
+            }
+            choices = choices.child(line);
+        }
+        form = form.child(choices);
+        if matches!(kind, Form::Rename(_)) && self.store.data().categories.len() == 1 {
+            form = form.child(c.note("Crie outra categoria antes de remover a última."));
+        }
+        form
+    }
+
+    fn removal_preview(
+        &self,
+        id: u64,
+        entries: usize,
+        plans: usize,
+        c: Colors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let name = self.category_name(Some(id));
+        let preview = col()
+            .gap_4()
+            .child(label(name.to_owned(), 19., c.ink).font_weight(FontWeight::BOLD));
+        if entries + plans == 0 {
+            return preview.child(c.note(
+                "Esta categoria não tem despesas nem compromissos. A remoção é definitiva.",
+            ));
+        }
+        let mut choices = row().flex_wrap().gap_2();
+        for cat in self
+            .store
+            .data()
+            .categories
+            .iter()
+            .filter(|cat| cat.id != id)
+        {
+            let target = cat.id;
+            let choice = button(
+                ("destination", target as usize),
+                cat.name.clone(),
+                self.destination == Some(target),
+                c,
+                cx,
+                move |s, _, cx| {
+                    s.destination = Some(target);
+                    s.error.clear();
+                    cx.notify()
+                },
+            );
+            choices = choices.child(choice.max_w_full().overflow_hidden());
+        }
+        let info = format!(
+            "Despesas vinculadas: {entries}. Compromissos: {plans}. Escolha uma categoria para receber todos os registros. Os valores e as datas serão mantidos."
+        );
+        preview.child(c.note(info)).child(choices)
+    }
+
     pub(super) fn dialog(&self, kind: Form, c: Colors, cx: &mut Context<Self>) -> Div {
         let title = match &kind {
             Form::Expense => "Nova despesa",
@@ -237,6 +343,7 @@ impl Pocket {
             Form::Plan => "Novo compromisso",
             Form::ConfirmPlan(_) => "Registrar vencimentos anteriores?",
             Form::Rename(_) => "Editar categoria",
+            Form::RemoveCategory(..) => "Remover categoria?",
             Form::Category => "Nova categoria",
             Form::Settings => unreachable!(),
             Form::Calendar(_) => "Selecionar mês",
@@ -245,7 +352,32 @@ impl Pocket {
             Form::Delete(_, false) => "Excluir lançamento?",
             Form::Restore(_) => "Restaurar backup?",
         };
-        let mut content = c.panel().w_full().gap(px(14.)).child(c.title(title));
+        let width = match kind {
+            Form::Calendar(_) => 456.,
+            Form::Category | Form::Rename(_) => 480.,
+            _ => 520.,
+        };
+        let mut content = c.panel().w_full().gap(px(16.)).child(
+            row()
+                .justify_between()
+                .child(label(title, 24., c.ink).font_weight(FontWeight::BOLD))
+                .when(
+                    matches!(kind, Form::Calendar(_) | Form::Rename(_) | Form::Category),
+                    |r| {
+                        r.child(
+                            button("close", "", false, c, cx, |s, _, cx| {
+                                s.form = None;
+                                s.fields.clear();
+                                cx.notify()
+                            })
+                            .w(px(36.))
+                            .px_0()
+                            .border_0()
+                            .child(icon("close", 18., c.accent)),
+                        )
+                    },
+                ),
+        );
         match &kind{
             Form::Expense|Form::Income|Form::Plan=>{
                 if matches!(kind,Form::Plan){content=content.child(row().gap_2().child(button("repeat-rule","Mensal",!self.installments,c,cx,|s,_,cx|{s.installments=false;cx.notify()})).child(button("split-rule","Parcelado",self.installments,c,cx,|s,_,cx|{s.installments=true;cx.notify()})));}
@@ -266,16 +398,11 @@ impl Pocket {
                     finance::brl(preview.total),
                 ), 16., c.ink));
             }
-            Form::Rename(_)|Form::Category=>content=content.child(self.field(0,"Nome da categoria",c)),
+            Form::Rename(_)|Form::Category=>content=content.child(self.category_editor(&kind,c,cx)),
+            Form::RemoveCategory(id,entries,plans)=>content=content.child(self.removal_preview(*id,*entries,*plans,c,cx)),
             Form::Settings=>unreachable!(),
             Form::Calendar(year)=>content=content.child(self.calendar_grid(*year,c,cx)),
-            Form::Tutorial(i)=>{
-                let steps=[("expenses","Registre uma despesa","Em “Nova despesa”, informe a descrição, o valor e a data. Escolha uma categoria para ver onde o dinheiro foi gasto."),
-                    ("repeat","Organize os próximos meses","Em “Recorrentes”, cadastre despesas mensais ou divida o valor de uma compra em parcelas. O aplicativo lança cada vencimento automaticamente quando está aberto."),
-                    ("settings","Configure sua renda","Em “Configurações”, defina sua renda e o dia do recebimento. Você também pode reservar um valor e exportar um backup."),("reports","Compare os meses","Use o calendário para consultar outro mês. Em Relatórios, confira a economia e o saldo final de cada mês ou ano.")];
-                let (symbol,heading,text)=steps[*i];
-                content=content.child(row().justify_center().h(px(104.)).bg(rgb(c.wash)).rounded_lg().child(icon(symbol,60.,c.accent))).child(c.note(format!("Etapa {} de 4",i+1))).child(c.title(heading)).child(label(text,16.,c.ink));
-            }
+            Form::Tutorial(i)=>content=content.child(Self::lesson_content(*i,c)),
             Form::Delete(id,plan)=>{
                 let name=if *plan{self.store.data().plans.iter().find(|e|e.id==*id).map(|e|e.name.as_str())}else{self.store.data().entries.iter().find(|e|e.id==*id).map(|e|e.name.as_str())}.unwrap_or("");
                 content=content.child(c.note(if *plan{format!("Os próximos lançamentos de “{name}” serão cancelados. O histórico já registrado será preservado.")}else{format!("O lançamento “{name}” será removido do histórico e dos totais.")}));
@@ -291,12 +418,56 @@ impl Pocket {
                     .rounded_md(),
             );
         }
-        let mut actions = row().justify_end().gap_2();
+        let mut actions = row()
+            .justify_end()
+            .gap_2()
+            .pt_4()
+            .border_t_1()
+            .border_color(rgb(c.line));
         if matches!(kind, Form::Calendar(_)) {
-            actions = actions.child(button("close", "Fechar", false, c, cx, |s, _, cx| {
-                s.form = None;
+            actions = actions.child(
+                button("today", "", false, c, cx, |s, _, cx| {
+                    s.select_month(s.clock, cx)
+                })
+                .border_0()
+                .text_color(rgb(c.accent))
+                .gap_2()
+                .child(icon("calendar", 17., c.accent))
+                .child("Mês atual"),
+            );
+        } else if let Form::RemoveCategory(id, entries, plans) = kind {
+            actions = actions.child(button("return", "Voltar", false, c, cx, move |s, _, cx| {
+                s.form = Some(Form::Rename(id));
+                s.error.clear();
                 cx.notify()
-            }))
+            }));
+            if entries + plans > 0 && self.destination.is_none() {
+                actions = actions.child(
+                    row()
+                        .h(px(40.))
+                        .px_4()
+                        .rounded_md()
+                        .bg(rgb(c.bg))
+                        .child(c.note("Transferir e remover")),
+                );
+            } else {
+                actions = actions.child(
+                    button(
+                        "remove-confirm",
+                        if entries + plans == 0 {
+                            "Remover"
+                        } else {
+                            "Transferir e remover"
+                        },
+                        true,
+                        c,
+                        cx,
+                        |s, w, cx| s.submit(w, cx),
+                    )
+                    .bg(rgb(c.negative))
+                    .border_color(rgb(c.negative)),
+                );
+            }
         } else if let Form::Tutorial(i) = kind {
             actions = actions
                 .child(button("skip", "Pular", false, c, cx, |s, w, cx| {
@@ -311,12 +482,16 @@ impl Pocket {
             }
             actions = actions.child(button(
                 "next",
-                if i < 3 { "Continuar" } else { "Começar" },
+                if i + 1 < tutorial::LESSONS.len() {
+                    "Continuar"
+                } else {
+                    "Começar"
+                },
                 true,
                 c,
                 cx,
                 move |s, w, cx| {
-                    if i < 3 {
+                    if i + 1 < tutorial::LESSONS.len() {
                         s.form = Some(Form::Tutorial(i + 1));
                         cx.notify()
                     } else {
@@ -340,6 +515,28 @@ impl Pocket {
                     |s, w, cx| s.submit(w, cx),
                 ));
         } else {
+            if let Form::Rename(id) = kind {
+                if self.store.data().categories.len() > 1 {
+                    actions = actions
+                        .child(
+                            button("remove", "", false, c, cx, move |s, w, cx| {
+                                let (entries, plans) = s.store.category_usage(id);
+                                s.form = Some(Form::RemoveCategory(id, entries, plans));
+                                s.destination = None;
+                                s.error.clear();
+                                w.focus(&s.overlay);
+                                cx.notify()
+                            })
+                            .gap_2()
+                            .border_0()
+                            .px_2()
+                            .text_color(rgb(c.negative))
+                            .child(icon("trash", 16., c.negative))
+                            .child("Remover"),
+                        )
+                        .child(div().flex_1());
+                }
+            }
             let verb = match kind {
                 Form::Delete(_, true) => "Encerrar",
                 Form::Delete(_, false) => "Excluir",
@@ -363,12 +560,12 @@ impl Pocket {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x102b2988))
+            .bg(rgba(0x14273280))
             .occlude()
             .child(
                 div()
                     .id("dialog-scroll")
-                    .w(px(520.))
+                    .w(px(width))
                     .max_h(relative(0.94))
                     .overflow_y_scroll()
                     .child(content.child(actions)),

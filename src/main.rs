@@ -6,6 +6,7 @@ mod editor;
 mod finance;
 mod pages;
 mod period;
+mod tutorial;
 use chrono::{Datelike, NaiveDate};
 use design::*;
 use finance::{Store, Summary, Theme, today};
@@ -89,6 +90,7 @@ enum Form {
     Income,
     Category,
     Rename(u64),
+    RemoveCategory(u64, usize, usize),
     Plan,
     ConfirmPlan(finance::PlanPreview),
     Calendar(i32),
@@ -114,6 +116,9 @@ struct Pocket {
     form: Option<Form>,
     fields: Vec<Entity<InputState>>,
     category: u64,
+    chosen_icon: Option<&'static str>,
+    destination: Option<u64>,
+    lesson: usize,
     installments: bool,
     theme: Theme,
     notice: String,
@@ -202,6 +207,9 @@ impl Pocket {
             form: first.then_some(Form::Tutorial(0)),
             fields: vec![],
             category,
+            chosen_icon: None,
+            destination: None,
+            lesson: 0,
             installments: false,
             theme,
             notice: String::new(),
@@ -254,6 +262,7 @@ impl Pocket {
             let active = self.page == page;
             row()
                 .id(page.icon())
+                .tab_index(0)
                 .tab_stop(self.form.is_none())
                 .h(px(40.))
                 .rounded(px(8.))
@@ -329,21 +338,39 @@ impl Pocket {
         if self.page == Page::Calendar || (self.page == Page::Reports && !self.annual) {
             header = header.child(self.year_picker(c, cx));
         }
+        if self.page == Page::Tutorial {
+            header = header.child(
+                button(
+                    "leave-guide",
+                    "Sair do tutorial",
+                    false,
+                    c,
+                    cx,
+                    |s, _, cx| s.go(Page::Home, cx),
+                )
+                .border_0()
+                .text_color(rgb(c.accent))
+                .bg(rgb(c.bg)),
+            );
+        }
         let action = match self.page {
-            Page::Home | Page::Expenses | Page::Reports | Page::Calendar | Page::Tutorial => {
-                Some(("+   Nova despesa", Form::Expense))
+            Page::Home | Page::Expenses | Page::Reports | Page::Calendar => {
+                Some(("Nova despesa", Form::Expense))
             }
-            Page::Categories => Some(("+   Nova categoria", Form::Category)),
-            Page::Plans => Some(("+   Novo compromisso", Form::Plan)),
+            Page::Categories => Some(("Nova categoria", Form::Category)),
+            Page::Plans => Some(("Novo compromisso", Form::Plan)),
             _ => None,
         };
         if let Some((title, kind)) = action {
             header = header.child(
-                button("create", title, true, c, cx, move |s, w, cx| {
+                button("create", "", true, c, cx, move |s, w, cx| {
                     s.edit(kind.clone(), w, cx)
                 })
                 .h(px(44.))
-                .min_w(px(152.)),
+                .gap_2()
+                .child(icon("plus", 17., c.card))
+                .child(title)
+                .min_w(px(148.)),
             );
         }
         let mut body = col().p(px(32.)).gap(px(24.)).child(header);
@@ -363,10 +390,10 @@ impl Pocket {
             Page::Expenses => self.expenses(c, cx),
             Page::Categories => self.categories(c, cx),
             Page::Calendar => self.calendar_page(c, cx),
-            Page::Tutorial => self.guide(c, cx),
+            Page::Tutorial => self.guide(c, w, cx),
             Page::Plans => self.plans(c, cx),
             Page::Reports => self.report_list(c, cx),
-            Page::Settings => self.settings(c, cx),
+            Page::Settings => self.settings(c, w, cx),
             Page::About => self.about(c, cx),
             Page::Notes => self.notes(c),
         })

@@ -3,7 +3,7 @@ use chrono::Months;
 use finance::brl;
 
 impl Pocket {
-    fn select_month(&mut self, month: NaiveDate, cx: &mut Context<Self>) {
+    pub(super) fn select_month(&mut self, month: NaiveDate, cx: &mut Context<Self>) {
         self.date = finance::month_end(month, self.clock);
         self.form = None;
         self.sum = self.store.summary(self.date);
@@ -62,64 +62,79 @@ impl Pocket {
         picker
     }
     pub(super) fn calendar_grid(&self, year: i32, c: Colors, cx: &mut Context<Self>) -> Div {
-        let mut grid = col().gap_2().child(
-            row()
-                .justify_between()
-                .when(year > 1, |r| {
-                    r.child(button("earlier", "‹", false, c, cx, move |s, _, cx| {
-                        s.form = Some(Form::Calendar(year - 1));
+        let mut header = row().justify_between();
+        for (target, id, symbol) in [(year - 1, "earlier", "left"), (year + 1, "later", "right")] {
+            if target > year {
+                header = header.child(c.title(year.to_string()));
+            }
+            header = if (1..=self.clock.year()).contains(&target) {
+                header.child(
+                    button(id, "", false, c, cx, move |s, _, cx| {
+                        s.form = Some(Form::Calendar(target));
                         cx.notify()
-                    }))
-                })
-                .child(c.title(year.to_string()))
-                .when(year < self.clock.year(), |r| {
-                    r.child(button("later", "›", false, c, cx, move |s, _, cx| {
-                        s.form = Some(Form::Calendar(year + 1));
-                        cx.notify()
-                    }))
-                }),
-        );
+                    })
+                    .size(px(40.))
+                    .px_0()
+                    .bg(rgb(c.card))
+                    .border_color(rgb(c.control))
+                    .child(icon(symbol, 18., c.ink)),
+                )
+            } else {
+                header.child(
+                    row()
+                        .border_1()
+                        .border_color(rgb(c.line))
+                        .rounded(px(9.))
+                        .bg(rgb(c.bg))
+                        .size(px(40.))
+                        .justify_center()
+                        .child(icon(symbol, 18., c.control)),
+                )
+            };
+        }
+        let mut grid = col().gap(px(8.)).child(header);
         for j in 0..4 {
-            let mut line = row().gap_2();
+            let mut line = row().gap(px(8.));
             for i in 0..3 {
                 let index = 3 * j + i;
                 let month = NaiveDate::from_ymd_opt(year, index as u32 + 1, 1).unwrap();
                 let name = MONTHS[index];
+                let selected = Some(month) == self.date.with_day(1);
                 line = if month <= self.clock {
                     line.child(
-                        button(
-                            ("month", index),
-                            name,
-                            Some(month) == self.date.with_day(1),
-                            c,
-                            cx,
-                            move |s, _, cx| s.select_month(month, cx),
-                        )
+                        button(("month", index), name, selected, c, cx, move |s, _, cx| {
+                            s.select_month(month, cx)
+                        })
                         .flex_1()
-                        .when(Some(month) == self.clock.with_day(1), |b| {
-                            b.border_2().border_color(rgb(c.balance))
+                        .h(px(44.))
+                        .px_0()
+                        .when(Some(month) == self.clock.with_day(1), |b| b.underline())
+                        .when(!selected, |b| {
+                            b.bg(rgb(c.card))
+                                .text_color(rgb(c.ink))
+                                .border_color(rgb(c.control))
+                                .when(Some(month) == self.clock.with_day(1), |b| {
+                                    b.border_2()
+                                        .border_color(rgb(c.accent))
+                                        .text_color(rgb(c.accent))
+                                })
                         }),
                     )
                 } else {
                     line.child(
                         row()
                             .flex_1()
-                            .h(px(40.))
+                            .h(px(44.))
                             .justify_center()
-                            .child(c.note(name)),
+                            .rounded(px(8.))
+                            .bg(rgb(c.bg))
+                            .child(label(name, 14., c.control)),
                     )
                 };
             }
             grid = grid.child(line);
         }
-        grid.child(button(
-            "today",
-            "Voltar ao mês atual",
-            false,
-            c,
-            cx,
-            |s, _, cx| s.select_month(s.clock, cx),
-        ))
+        grid
     }
     pub(super) fn year_picker(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let year = self.report_year;
@@ -213,6 +228,7 @@ impl Pocket {
                 line = if month <= self.clock {
                     line.child(
                         card.id(("month-card", index))
+                            .tab_index(0)
                             .tab_stop(c.interactive)
                             .cursor_pointer()
                             .hover(|v| v.bg(rgb(c.wash)))

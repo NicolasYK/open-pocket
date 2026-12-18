@@ -32,7 +32,7 @@ impl Pocket {
         }
     }
 
-    fn category_name(&self, id: Option<u64>) -> &str {
+    pub(super) fn category_name(&self, id: Option<u64>) -> &str {
         self.store
             .data()
             .categories
@@ -42,6 +42,9 @@ impl Pocket {
             .unwrap_or("Receita")
     }
     fn expense_icon(&self, e: &Entry) -> &'static str {
+        if let Some(symbol) = self.selected_symbol(e.category) {
+            return symbol;
+        }
         let text = e.name.to_lowercase();
         if text.contains("café") || text.contains("cafe") {
             return "coffee";
@@ -54,7 +57,21 @@ impl Pocket {
         }
         self.category_icon(e.category)
     }
-    fn category_icon(&self, id: Option<u64>) -> &'static str {
+    pub(super) fn selected_symbol(&self, id: Option<u64>) -> Option<&'static str> {
+        let name = self
+            .store
+            .data()
+            .categories
+            .iter()
+            .find(|cat| Some(cat.id) == id)?
+            .icon
+            .as_deref()?;
+        finance::CATEGORY_ICONS.into_iter().find(|&v| v == name)
+    }
+    pub(super) fn category_icon(&self, id: Option<u64>) -> &'static str {
+        if let Some(symbol) = self.selected_symbol(id) {
+            return symbol;
+        }
         match id {
             Some(1) => "house",
             Some(2) => "meal",
@@ -463,29 +480,6 @@ impl Pocket {
         }
         all
     }
-    pub(super) fn guide(&self, c: Colors, cx: &mut Context<Self>) -> Div {
-        let mut panel = c.panel().child(c.title("Primeiros passos"));
-        for (i,(heading,desc)) in [
-          ("Escolha um mês","Use as setas no cabeçalho ou abra o calendário para consultar períodos anteriores."),
-          ("Registre uma despesa","Em Nova despesa, informe o valor, a data e a categoria. Cadastre parcelas em Recorrentes."),
-          ("Confira os lançamentos","Em Despesas, busque por nome ou categoria. Para remover um lançamento, clique na lixeira e confirme."),
-          ("Compare os períodos","Em Relatórios, confira a economia de cada mês e o saldo acumulado. Clique no ano para ver seus meses.")
-        ].into_iter().enumerate(){panel=panel.child(col().gap_2().py_3().border_t_1().border_color(rgb(c.line)).child(label(format!("{}. {heading}",i+1),16.,c.ink).font_weight(FontWeight::BOLD)).child(c.note(desc)));}
-        panel.child(
-            row().justify_center().child(
-                button(
-                    "go-home",
-                    "Ir para a visão geral  ›",
-                    false,
-                    c,
-                    cx,
-                    |s, _, cx| s.go(Page::Home, cx),
-                )
-                .border_0()
-                .bg(rgb(c.card)),
-            ),
-        )
-    }
     pub(super) fn plans(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let mut plans = c.panel().child(c.title("Despesas recorrentes e parcelas"));
         let mut ranking = std::collections::BTreeMap::<u64, i128>::new();
@@ -555,59 +549,106 @@ impl Pocket {
         }
         col().gap_5().child(plans).child(rank)
     }
-    pub(super) fn settings(&self, c: Colors, cx: &mut Context<Self>) -> Div {
-        let field = |i, w, cx: &App| div().w(px(w)).child(page_input(&self.prefs[i], c, cx));
+    pub(super) fn settings(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> Div {
+        let field = |i: usize, cx: &App| {
+            let amount = i != 1;
+            let box_view = div().w(px(if amount { 220. } else { 60. }));
+            if !c.interactive {
+                return box_view.child(page_input(&self.prefs[i], c, cx));
+            }
+            box_view.child(
+                Input::new(&self.prefs[i])
+                    .min_h(px(40.))
+                    .rounded(px(8.))
+                    .text_size(px(16.))
+                    .when(!amount, |input| input.px(px(14.)))
+                    .when(amount, |input| {
+                        // GPUI lays out single-line editing from the left. Reserve only the unused space before the amount.
+                        let text = self.prefs[i].read(cx).value();
+                        let run = w.text_style().to_run(text.len());
+                        let width = w
+                            .text_system()
+                            .shape_line(text, px(16.), &[run], None)
+                            .width;
+                        input.prefix(
+                            div().w((px(184.) - width).max(px(32.))).child(
+                                c.note("R$")
+                                    .w(px(30.))
+                                    .border_r_1()
+                                    .border_color(rgb(c.line)),
+                            ),
+                        )
+                    }),
+            )
+        };
         let pref = |name: &'static str| {
             row()
                 .flex_wrap()
-                .min_h(px(54.))
+                .justify_between()
+                .min_h(px(68.))
+                .gap_2()
                 .border_b_1()
                 .border_color(rgb(c.line))
-                .gap_2()
-                .child(label(name, 16., c.ink).flex_1())
+                .child(label(name, 16., c.ink))
         };
-        let mut theme = pref("Aparência");
+        let segment = || {
+            row()
+                .bg(rgb(c.card))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(rgb(c.control))
+        };
+        let mut theme = segment();
         for t in [Theme::Light, Theme::System, Theme::Dark] {
             let name = editor::theme_name(&t);
-            theme = theme.child(button(
-                name,
-                name,
-                self.theme == t,
-                c,
-                cx,
-                move |s, _, cx| {
+            theme = theme.child(
+                button(name, name, self.theme == t, c, cx, move |s, _, cx| {
                     s.theme = t;
                     cx.notify()
-                },
-            ));
+                })
+                .border_0()
+                .px_2()
+                .min_w(px(72.)),
+            );
         }
+        let timing = segment()
+            .child(
+                button("day", "Dia", !self.last_day, c, cx, |s, _, cx| {
+                    s.last_day = false;
+                    cx.notify()
+                })
+                .border_0(),
+            )
+            .child(
+                button(
+                    "end",
+                    "Último dia do mês",
+                    self.last_day,
+                    c,
+                    cx,
+                    |s, _, cx| {
+                        s.last_day = true;
+                        cx.notify()
+                    },
+                )
+                .border_0(),
+            );
         let prefs = c
             .panel()
-            .gap_2()
+            .gap_0()
             .child(c.title("Preferências"))
-            .child(pref("Renda mensal líquida (R$)").child(field(0, 180., cx)))
+            .child(pref("Renda mensal líquida").child(field(0, cx)))
             .child(
-                pref("Recebimento")
-                    .child(button("day", "Dia", !self.last_day, c, cx, |s, _, cx| {
-                        s.last_day = false;
-                        cx.notify()
-                    }))
-                    .when(!self.last_day, |r| r.child(field(1, 62., cx)))
-                    .child(button(
-                        "end",
-                        "Último dia do mês",
-                        self.last_day,
-                        c,
-                        cx,
-                        |s, _, cx| {
-                            s.last_day = true;
-                            cx.notify()
-                        },
-                    )),
+                pref("Recebimento").child(
+                    row()
+                        .gap_2()
+                        .child(timing)
+                        .when(!self.last_day, |r| r.child(field(1, cx))),
+                ),
             )
-            .child(pref("Reserva de emergência (R$)").child(field(2, 180., cx)))
-            .child(theme)
-            .child(row().mt_2().justify_end().child(button(
+            .child(pref("Reserva de emergência").child(field(2, cx)))
+            .child(pref("Aparência").child(theme))
+            .child(row().mt_4().justify_end().child(button(
                 "save-settings",
                 "Salvar preferências",
                 true,
@@ -616,7 +657,7 @@ impl Pocket {
                 |s, w, cx| s.save_settings(w, cx),
             )));
         let mut backups=c.panel().child(c.title("Backup dos dados")).child(c.note("Exporte uma cópia na pasta do aplicativo. Para restaurar uma cópia de outro dispositivo, coloque o arquivo de backup nessa mesma pasta."))
-            .child(row().gap_2().child(button("export","Exportar backup",true,c,cx,|s,_,cx|{s.notice=match s.store.export_backup(){Ok(path)=>format!("Backup salvo em {}",path.display()),Err(e)=>e};s.reload_backups();cx.notify()}))
+            .child(row().gap_2().child(button("export","",true,c,cx,|s,_,cx|{s.notice=match s.store.export_backup(){Ok(path)=>format!("Backup salvo em {}",path.display()),Err(e)=>e};s.reload_backups();cx.notify()}).gap_2().child(icon("download",17.,c.card)).child("Exportar backup"))
                 .child(button("scan","Atualizar lista",false,c,cx,|s,_,cx|{s.reload_backups();cx.notify()})));
         for (i, path) in self.backups.iter().enumerate() {
             let path = path.clone();
@@ -681,6 +722,6 @@ impl Pocket {
         }).detach();
     }
     pub(super) fn notes(&self, c: Colors) -> Div {
-        col().max_w(px(720.)).gap_4().child(c.panel().child(c.title(format!("Versão {VERSION}"))).child(c.note("15 de dezembro de 2026")).child(c.title("Novidades")).child("Calendário, gráfico de seis meses e relatórios mensais e anuais.").child(c.title("Melhorias")).child("Nova identidade visual e temas com maior contraste.").child(c.title("Qualidade de vida")).child("Busca de lançamentos, consulta de receitas e preferências na mesma tela.").child(c.title("Correções")).child("Confirmação de vencimentos anteriores e proteção contra valores fora do limite.")).child(c.panel().child(c.title("Versão 0.1.0")).child(c.note("12 de dezembro de 2026")).child(c.title("Novidades")).child("Visão geral, despesas por categoria, renda automática e compras parceladas.").child(c.title("Qualidade de vida")).child("Tutorial ilustrado, temas claro e escuro e backup portátil.").child(c.title("Correções")).child("Cálculo de saldo por data, histórico entre meses e alinhamento dos cartões da visão geral."))
+        col().max_w(px(720.)).gap_4().child(c.panel().child(c.title(format!("Versão {VERSION}"))).child(c.note("Em desenvolvimento")).child(c.title("Novidades")).child("Escolha ícones e transfira despesas e compromissos ao remover categorias.").child(c.title("Melhorias")).child("Tutorial em seis passos com exemplos, novo seletor de mês e preferências reorganizadas.").child(c.title("Correções")).child("Os ícones automáticos são preservados ao renomear categorias antigas.")).child(c.panel().child(c.title("Versão 0.2.0")).child(c.note("15 de dezembro de 2026")).child(c.title("Novidades")).child("Calendário, gráfico de seis meses e relatórios mensais e anuais.").child(c.title("Melhorias")).child("Nova identidade visual e temas com maior contraste.").child(c.title("Qualidade de vida")).child("Busca de lançamentos, consulta de receitas e preferências na mesma tela.").child(c.title("Correções")).child("Confirmação de vencimentos anteriores e proteção contra valores fora do limite.")).child(c.panel().child(c.title("Versão 0.1.0")).child(c.note("12 de dezembro de 2026")).child(c.title("Novidades")).child("Visão geral, despesas por categoria, renda automática e compras parceladas.").child(c.title("Qualidade de vida")).child("Tutorial ilustrado, temas claro e escuro e backup portátil.").child(c.title("Correções")).child("Cálculo de saldo por data, histórico entre meses e alinhamento dos cartões da visão geral."))
     }
 }
