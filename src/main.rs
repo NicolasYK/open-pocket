@@ -9,7 +9,7 @@ mod period;
 mod tutorial;
 use chrono::{Datelike, NaiveDate};
 use design::*;
-use finance::{Store, Summary, Theme, today};
+use finance::{Palette, Store, Summary, Theme, today};
 use gpui::{prelude::*, *};
 use gpui_component::{Root, input::InputState};
 use std::path::PathBuf;
@@ -39,12 +39,13 @@ enum Page {
     Calendar,
     Tutorial,
     Settings,
-    About,
+    Income,
     Notes,
 }
 impl Page {
     const ALL: [Self; 10] = [
         Self::Home,
+        Self::Income,
         Self::Expenses,
         Self::Categories,
         Self::Plans,
@@ -52,7 +53,6 @@ impl Page {
         Self::Calendar,
         Self::Settings,
         Self::Tutorial,
-        Self::About,
         Self::Notes,
     ];
     fn title(self) -> &'static str {
@@ -65,7 +65,7 @@ impl Page {
             Self::Calendar => "Calendário",
             Self::Tutorial => "Tutorial",
             Self::Settings => "Configurações",
-            Self::About => "Sobre",
+            Self::Income => "Receitas",
             Self::Notes => "Notas de atualização",
         }
     }
@@ -79,7 +79,7 @@ impl Page {
             Self::Calendar => "calendar-page",
             Self::Tutorial => "guide",
             Self::Settings => "settings",
-            Self::About => "about",
+            Self::Income => "income",
             Self::Notes => "notes",
         }
     }
@@ -120,7 +120,9 @@ struct Pocket {
     destination: Option<u64>,
     lesson: usize,
     installments: bool,
-    theme: Theme,
+    chart_end: NaiveDate,
+    paused: bool,
+    pulse_pending: std::rc::Rc<std::cell::Cell<bool>>,
     notice: String,
     error: String,
     grouped: bool,
@@ -146,7 +148,7 @@ impl Pocket {
             .first()
             .map(|c| c.id)
             .unwrap_or_default();
-        let theme = store.data().settings.theme.clone();
+
         let sum = store.summary(date);
         cx.spawn(async move |weak, cx| {
             loop {
@@ -157,11 +159,8 @@ impl Pocket {
                     .update(cx, |this, cx| {
                         let now = today();
                         if now != this.clock {
-                            this.date = if this.date == this.clock {
-                                now
-                            } else {
-                                finance::month_end(this.date, now)
-                            };
+                            (this.date, this.chart_end) =
+                                period::chart_dates(this.date, this.chart_end, this.clock, now);
                             this.clock = now;
                             if let Err(e) = this.store.refresh(now) {
                                 this.notice = e;
@@ -211,7 +210,9 @@ impl Pocket {
             destination: None,
             lesson: 0,
             installments: false,
-            theme,
+            chart_end: date,
+            paused: false,
+            pulse_pending: Default::default(),
             notice: String::new(),
             error: String::new(),
             grouped: false,
@@ -256,6 +257,7 @@ impl Pocket {
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
             ),
         })
+        .tinted(self.store.data().settings.palette)
     }
     fn sidebar(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let nav = |page: Page, cx: &mut Context<Self>| {
@@ -320,9 +322,9 @@ impl Pocket {
                     .child(brand(34.))
                     .child(label("Open Pocket", 19., c.ink).font_weight(FontWeight::BOLD)),
             )
-            .children(Page::ALL[..6].iter().map(|p| nav(*p, cx)))
+            .children(Page::ALL[..7].iter().map(|p| nav(*p, cx)))
             .child(div().flex_1())
-            .children(Page::ALL[6..].iter().map(|p| nav(*p, cx)))
+            .children(Page::ALL[7..].iter().map(|p| nav(*p, cx)))
     }
     fn render_main(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> Div {
         let mut header = row()
@@ -353,7 +355,19 @@ impl Pocket {
                 .bg(rgb(c.bg)),
             );
         }
+        if self.page == Page::Home {
+            header = header.child(
+                button("add-income", "", false, c, cx, |s, w, cx| {
+                    s.edit(Form::Income, w, cx)
+                })
+                .h(px(44.))
+                .gap_2()
+                .child(icon("plus", 17., c.accent))
+                .child("Nova receita"),
+            );
+        }
         let action = match self.page {
+            Page::Income => Some(("Nova receita", Form::Income)),
             Page::Home | Page::Expenses | Page::Reports | Page::Calendar => {
                 Some(("Nova despesa", Form::Expense))
             }
@@ -394,7 +408,7 @@ impl Pocket {
             Page::Plans => self.plans(c, cx),
             Page::Reports => self.report_list(c, cx),
             Page::Settings => self.settings(c, w, cx),
-            Page::About => self.about(c, cx),
+            Page::Income => self.income_page(c, w, cx),
             Page::Notes => self.notes(c),
         })
     }

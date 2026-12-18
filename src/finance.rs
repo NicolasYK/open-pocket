@@ -85,6 +85,14 @@ pub enum Theme {
     System,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Palette {
+    #[default]
+    Jade,
+    Oceano,
+    Iris,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     pub income: i64,
@@ -92,6 +100,8 @@ pub struct Settings {
     pub pay_day: u8,
     pub reserve: i64,
     pub theme: Theme,
+    #[serde(default)]
+    pub palette: Palette,
 }
 
 impl Default for Settings {
@@ -101,6 +111,7 @@ impl Default for Settings {
             pay_day: 1,
             reserve: 0,
             theme: Theme::System,
+            palette: Palette::default(),
         }
     }
 }
@@ -658,13 +669,18 @@ const MIGRATE_V2: &str = "
     PRAGMA user_version=2;
 ";
 
+const MIGRATE_V3: &str = "
+    ALTER TABLE preferences ADD COLUMN palette TEXT NOT NULL DEFAULT 'jade';
+    PRAGMA user_version=3;
+";
+
 fn db_error(e: rusqlite::Error) -> String {
     format!("Não foi possível acessar o banco de dados local: {e}")
 }
 
 fn load_db(db: &Connection) -> rusqlite::Result<Ledger> {
     let mut ledger = db.query_row(
-        "SELECT next_id,salary_month,last_salary_month,income,pay_day,reserve,theme,tutorial_done FROM preferences WHERE singleton=1",
+        "SELECT next_id,salary_month,last_salary_month,income,pay_day,reserve,theme,tutorial_done,palette FROM preferences WHERE singleton=1",
         [],
         |r| {
             let theme_name: String = r.get(6)?;
@@ -672,9 +688,13 @@ fn load_db(db: &Connection) -> rusqlite::Result<Ledger> {
                 "light" => Theme::Light, "dark" => Theme::Dark, "system" => Theme::System,
                 _ => return Err(rusqlite::Error::InvalidQuery),
             };
+            let palette = match r.get::<_, String>(8)?.as_str() {
+                "jade" => Palette::Jade, "oceano" => Palette::Oceano, "iris" => Palette::Iris,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            };
             Ok(Ledger {
                 version: FORMAT, next_id: r.get::<_,i64>(0)? as u64, salary_month: r.get(1)?, last_salary_month: r.get(2)?,
-                settings: Settings { income: r.get(3)?, pay_day: r.get(4)?, reserve: r.get(5)?, theme },
+                settings: Settings { income: r.get(3)?, pay_day: r.get(4)?, reserve: r.get(5)?, theme, palette },
                 tutorial_done: r.get(7)?, categories: Vec::new(), entries: Vec::new(), plans: Vec::new(),
             })
         },
@@ -752,9 +772,14 @@ fn persist(
         Theme::Dark => "dark",
         Theme::System => "system",
     };
+    let palette = match settings.palette {
+        Palette::Jade => "jade",
+        Palette::Oceano => "oceano",
+        Palette::Iris => "iris",
+    };
     tx.execute(
-        "INSERT OR REPLACE INTO preferences(singleton,next_id,salary_month,last_salary_month,income,pay_day,reserve,theme,tutorial_done) VALUES(1,?,?,?,?,?,?,?,?)",
-        params![new.next_id as i64, new.salary_month, new.last_salary_month, settings.income, settings.pay_day, settings.reserve, theme, new.tutorial_done],
+        "INSERT OR REPLACE INTO preferences(singleton,next_id,salary_month,last_salary_month,income,pay_day,reserve,theme,tutorial_done,palette) VALUES(1,?,?,?,?,?,?,?,?,?)",
+        params![new.next_id as i64, new.salary_month, new.last_salary_month, settings.income, settings.pay_day, settings.reserve, theme, new.tutorial_done, palette],
     )?;
     let mut categories =
         tx.prepare_cached("INSERT OR REPLACE INTO categories(id,name,icon) VALUES(?,?,?)")?;
@@ -870,12 +895,15 @@ impl Store {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(db_error)?;
         let ledger = match version {
-            0 | 1 => {
+            0..=2 => {
                 let tx = db.transaction().map_err(db_error)?;
                 if version == 0 {
                     tx.execute_batch(SCHEMA_V1).map_err(db_error)?;
                 }
-                tx.execute_batch(MIGRATE_V2).map_err(db_error)?;
+                if version < 2 {
+                    tx.execute_batch(MIGRATE_V2).map_err(db_error)?;
+                }
+                tx.execute_batch(MIGRATE_V3).map_err(db_error)?;
                 if version == 0 {
                     persist(&tx, None, &Ledger::default(), false).map_err(db_error)?;
                 }
@@ -884,7 +912,7 @@ impl Store {
                 tx.commit().map_err(db_error)?;
                 ledger
             }
-            2 => {
+            3 => {
                 let ledger = load_db(&db).map_err(db_error)?;
                 ledger.validate()?;
                 ledger
@@ -914,6 +942,25 @@ impl Store {
 
     pub fn summary(&self, date: NaiveDate) -> Summary {
         self.history.summary(&self.ledger, date)
+    }
+
+    pub fn incomes(&self, as_of: NaiveDate, limit: usize) -> Vec<Entry> {
+        self.history
+            .incomes
+            .range(..=(as_of, u64::MAX))
+            .rev()
+            .take(limit)
+            .map(|(_, i)| self.ledger.entries[*i].clone())
+            .collect()
+    }
+
+    pub fn month_incomes(&self, as_of: NaiveDate) -> Vec<&Entry> {
+        self.history
+            .incomes
+            .range((month_start(as_of), 0)..=(as_of, u64::MAX))
+            .rev()
+            .map(|(_, i)| &self.ledger.entries[*i])
+            .collect()
     }
 
     pub fn reports(&self, today: NaiveDate) -> Reports {
@@ -1375,6 +1422,72 @@ mod tests {
             ["Mercado"]
         );
         assert_eq!(summary.recent.len(), 1);
+    }
+
+    #[test]
+    fn palette_migrates_from_v2_and_survives_reopening_and_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join(DATA)).unwrap();
+        db.execute_batch(SCHEMA_V1).unwrap();
+        db.execute_batch(MIGRATE_V2).unwrap();
+        db.execute_batch(
+            "INSERT INTO preferences VALUES(1,10,NULL,NULL,0,1,500,'dark',1);
+             INSERT INTO categories VALUES(7,'Mercado','basket');
+             INSERT INTO entries VALUES(8,'Venda',1200,'2024-03-01',NULL);",
+        )
+        .unwrap();
+        drop(db);
+        let mut store = Store::open_in(dir.path(), today()).unwrap();
+        assert_eq!(store.data().settings.palette, Palette::Jade);
+        assert_eq!(store.data().settings.theme, Theme::Dark);
+        assert_eq!(store.incomes(today(), 1)[0].id, 8);
+        let mut old = serde_json::to_value(store.data()).unwrap();
+        old["settings"].as_object_mut().unwrap().remove("palette");
+        let legacy = dir.path().join("legacy.json");
+        fs::write(&legacy, serde_json::to_vec(&old).unwrap()).unwrap();
+
+        for palette in [Palette::Oceano, Palette::Iris] {
+            let mut settings = store.data().settings.clone();
+            settings.palette = palette;
+            store.set_settings(settings).unwrap();
+            drop(store);
+            store = Store::open_in(dir.path(), today()).unwrap();
+            assert_eq!(store.data().settings.palette, palette);
+            let backup = store.export_backup().unwrap();
+            store.import_backup(&legacy).unwrap();
+            assert_eq!(store.data().settings.palette, Palette::Jade);
+            store.import_backup(&backup).unwrap();
+            assert_eq!(store.data().settings.palette, palette);
+            assert_eq!(store.data().settings.reserve, 500);
+            assert_eq!(store.data().categories[0].id, 7);
+        }
+    }
+
+    #[test]
+    fn incomes_use_inclusive_cutoff_and_latest_id_first_across_months() {
+        let dir = tempfile::tempdir().unwrap();
+        let cutoff = date(2024, 1, 1);
+        let mut store = Store::open_in(dir.path(), today()).unwrap();
+        store.add_income("Venda", 100, cutoff).unwrap();
+        store.add_income("Extra", 200, date(2023, 12, 31)).unwrap();
+        store.add_income("Bônus", 300, cutoff).unwrap();
+        store.add_expense("Feira", 400, cutoff, 1).unwrap();
+        store.add_income("Outra", 500, date(2024, 1, 2)).unwrap();
+        assert!(store.incomes(cutoff, 0).is_empty());
+        assert_eq!(store.incomes(cutoff, 1)[0].amount, 300);
+        let amounts: Vec<_> = store
+            .incomes(cutoff, usize::MAX)
+            .iter()
+            .map(|e| e.amount)
+            .collect();
+        assert_eq!(amounts, [300, 100, 200]);
+        let month: Vec<_> = store
+            .month_incomes(cutoff)
+            .iter()
+            .map(|e| e.amount)
+            .collect();
+        assert_eq!(month, [300, 100]);
+        assert!(store.month_incomes(date(2024, 2, 1)).is_empty());
     }
 
     #[test]

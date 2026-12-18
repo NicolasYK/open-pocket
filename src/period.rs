@@ -2,9 +2,29 @@ use super::*;
 use chrono::Months;
 use finance::brl;
 
+pub(super) fn chart_dates(
+    date: NaiveDate,
+    end: NaiveDate,
+    previous: NaiveDate,
+    now: NaiveDate,
+) -> (NaiveDate, NaiveDate) {
+    let selected = if date == previous {
+        now
+    } else {
+        finance::month_end(date, now)
+    };
+    let anchor = if end == previous { now } else { end };
+    // O mês escolhido precisa continuar entre os seis pontos visíveis.
+    let latest = selected
+        .checked_add_months(Months::new(5))
+        .map_or(now, |month| finance::month_end(month, now));
+    (selected, anchor.clamp(selected, latest))
+}
+
 impl Pocket {
     pub(super) fn select_month(&mut self, month: NaiveDate, cx: &mut Context<Self>) {
         self.date = finance::month_end(month, self.clock);
+        self.chart_end = self.date;
         self.form = None;
         self.sum = self.store.summary(self.date);
         self.shown = 50;
@@ -103,7 +123,7 @@ impl Pocket {
                 line = if month <= self.clock {
                     line.child(
                         button(("month", index), name, selected, c, cx, move |s, _, cx| {
-                            s.select_month(month, cx)
+                            s.select_month(month, cx);
                         })
                         .flex_1()
                         .h(px(44.))
@@ -366,13 +386,14 @@ impl Pocket {
         })
     }
     pub(super) fn chart(&self, c: Colors, cx: &mut Context<Self>) -> Div {
-        let first = self.date.with_day(1).unwrap();
+        let first = self.chart_end.with_day(1).unwrap();
         let offset = (self.clock.year() - first.year()) * 12 + self.clock.month() as i32
             - first.month() as i32;
         let mut series = Vec::new();
         let mut labels = row();
         let mut high = 0.;
         let mut low = 0.;
+        let selected = self.date.with_day(1).unwrap();
         for i in (0..6).rev() {
             let month = first - Months::new(i);
             let (a, b, d) = self
@@ -383,20 +404,27 @@ impl Pocket {
                 .unwrap_or_default();
             high = f32::max(high, a.max(b).max(d));
             low = f32::min(low, d);
-            series.push((a, b, d));
-            let text = &MONTHS[month.month0() as usize][..3];
+            let active = month == selected;
+            series.push((a, b, d, active));
+            let anchor = self.chart_end;
+            let mut text = MONTHS[month.month0() as usize][..3].to_owned();
+            if month.month() == 1 && i != 5 {
+                text.push_str(&month.format(" %y").to_string());
+            }
             labels = labels.child(
                 button(("tick", i as usize), text, false, c, cx, move |s, _, cx| {
                     if month.year() > 0 {
-                        s.select_month(month, cx)
+                        s.select_month(month, cx);
+                        s.chart_end = anchor;
                     }
                 })
                 .flex_1()
                 .min_h(px(24.))
                 .border_0()
-                .when(i == 0, |s| s.underline().font_weight(FontWeight::BOLD))
-                .bg(rgb(if i == 0 { c.wash } else { c.card }))
-                .text_color(rgb(if i == 0 { c.accent } else { c.sub })),
+                .px_0()
+                .when(active, |s| s.underline().font_weight(FontWeight::BOLD))
+                .bg(rgb(if active { c.wash } else { c.card }))
+                .text_color(rgb(if active { c.accent } else { c.sub })),
             );
         }
         if high == low {
@@ -405,8 +433,9 @@ impl Pocket {
             ));
         }
         let mut scale = col().h(px(148.)).w(px(60.)).justify_between();
-        for i in 0..=4 {
-            let value = (high - (high - low) * i as f32 / 4.) / 100.;
+        let intervals = (high - low).min(4.) as usize;
+        for i in 0..=intervals {
+            let value = (high - (high - low) * i as f32 / intervals as f32) / 100.;
             let tick = if value.abs() >= 1e6 {
                 format!("{:.1} mi", value / 1e6)
             } else if value.abs() >= 1000. {
@@ -418,9 +447,26 @@ impl Pocket {
             };
             scale = scale.child(label(tick.replace('.', ","), 13., c.sub).text_right());
         }
+        let pending = self.pulse_pending.clone();
+        let animate = c.interactive && !self.paused;
+        let owner = cx.weak_entity();
         let plot = canvas(
             |_, _, _| (),
-            move |bounds, _, window, _| {
+            move |bounds, _, window, cx| {
+                // Só agenda o próximo quadro durante a pintura de um gráfico visível.
+                let running = animate
+                    && window.is_window_active()
+                    && bounds.intersects(&window.content_mask().bounds);
+                if running && !pending.replace(true) {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(200))
+                            .await;
+                        pending.set(false);
+                        let _ = owner.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
                 let width: f32 = bounds.size.width.into();
                 let height: f32 = bounds.size.height.into();
                 let step = width / 6.;
@@ -432,11 +478,11 @@ impl Pocket {
                             .corner_radii(px(r)),
                     )
                 };
-                for i in 0..=4 {
+                for i in 0..=intervals {
                     rect(
                         window,
                         0.,
-                        6. + (height - 12.) * i as f32 / 4.,
+                        6. + (height - 12.) * i as f32 / intervals as f32,
                         width,
                         1.,
                         c.line,
@@ -445,7 +491,7 @@ impl Pocket {
                 }
                 rect(window, 0., y(0.), width, 1., c.control, 0.);
                 let bw = (step * 0.17).min(26.);
-                for (i, &(a, b, _)) in series.iter().enumerate() {
+                for (i, &(a, b, _, _)) in series.iter().enumerate() {
                     let x = (i as f32 + 0.5) * step;
                     for (left, v, color) in [(x - bw - 2., a, c.income), (x + 2., b, c.expense)] {
                         if v > 0. {
@@ -455,7 +501,7 @@ impl Pocket {
                 }
                 for (width, color) in [(6., c.card), (2.5, c.balance)] {
                     let mut line = PathBuilder::stroke(px(width));
-                    for (i, &(_, _, balance)) in series.iter().enumerate() {
+                    for (i, &(_, _, balance, _)) in series.iter().enumerate() {
                         let p = pos((i as f32 + 0.5) * step, y(balance));
                         if i == 0 {
                             line.move_to(p)
@@ -467,9 +513,31 @@ impl Pocket {
                         window.paint_path(path, rgb(color))
                     }
                 }
-                for (i, &(_, _, balance)) in series.iter().enumerate() {
+                for (i, &(_, _, balance, active)) in series.iter().enumerate() {
                     let x = (i as f32 + 0.5) * step;
                     let cy = y(balance);
+                    if active {
+                        let phase = if running {
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis()
+                                % 2400
+                        } else {
+                            0
+                        };
+                        let radius =
+                            7. + 1.8 * (phase as f32 * std::f32::consts::TAU / 2400.).sin();
+                        rect(
+                            window,
+                            x - radius,
+                            cy - radius,
+                            radius * 2.,
+                            radius * 2.,
+                            c.balance,
+                            radius,
+                        );
+                    }
                     rect(window, x - 5., cy - 5., 10., 10., c.card, 5.);
                     rect(window, x - 3.5, cy - 3.5, 7., 7., c.balance, 3.5);
                 }
@@ -480,7 +548,55 @@ impl Pocket {
         row()
             .items_start()
             .gap_3()
-            .child(scale)
+            .child(
+                col().child(scale).child(
+                    button(
+                        "pause",
+                        if self.paused { "Animar" } else { "Pausar" },
+                        false,
+                        c,
+                        cx,
+                        |s, _, cx| {
+                            s.paused = !s.paused;
+                            cx.notify()
+                        },
+                    )
+                    .min_h(px(24.))
+                    .px_0()
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .text_color(rgb(c.accent)),
+                ),
+            )
             .child(col().flex_1().gap_1().child(plot).child(labels))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NaiveDate, chart_dates};
+
+    #[test]
+    fn chart_keeps_the_selected_month_visible_after_clock_changes() {
+        let date = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let selected = date(2023, 9, 30);
+        let clock = date(2024, 2, 12);
+        let later = date(2024, 9, 3);
+        assert_eq!(
+            chart_dates(selected, clock, clock, later),
+            (selected, date(2024, 2, 29))
+        );
+        assert_eq!(chart_dates(clock, clock, clock, later), (later, later));
+
+        let earlier = date(2023, 11, 7);
+        assert_eq!(
+            chart_dates(selected, date(2024, 1, 31), clock, earlier),
+            (selected, earlier)
+        );
+        let before_selection = date(2023, 8, 10);
+        assert_eq!(
+            chart_dates(selected, clock, clock, before_selection),
+            (before_selection, before_selection)
+        );
     }
 }

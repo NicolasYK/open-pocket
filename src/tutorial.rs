@@ -17,7 +17,7 @@ pub(super) const LESSONS: [Lesson; 6] = [
     },
     Lesson {
         name: "Informe sua renda",
-        detail: "Em Configurações, indique a renda líquida e escolha o dia de recebimento ou o último dia do mês. Salve as preferências para ativar o lançamento automático.",
+        detail: "Em Receitas, indique a renda líquida e escolha o dia de recebimento ou o último dia do mês. Salve para ativar o lançamento automático.",
         symbol: "bank",
         example: "Renda mensal",
         values: [("Renda líquida", "R$ 5.000,00"), ("Recebimento", "Dia 5")],
@@ -56,7 +56,7 @@ pub(super) const LESSONS: [Lesson; 6] = [
 ];
 
 impl Pocket {
-    pub(super) fn lesson_content(i: usize, c: Colors) -> Div {
+    pub(super) fn lesson_content(i: usize, c: Colors) -> Stateful<Div> {
         let step = &LESSONS[i];
         let mut sample = col().bg(rgb(c.bg)).rounded(px(10.)).p_5().gap_4().child(
             row()
@@ -97,7 +97,7 @@ impl Pocket {
             let color = if i != 0 {
                 c.ink
             } else if j == 0 {
-                c.accent
+                Colors::new(c.card == Colors::new(true).card).accent
             } else {
                 c.negative
             };
@@ -109,7 +109,7 @@ impl Pocket {
                             .when(i == 0, |d| d.w(px(76.)).font_weight(FontWeight::SEMIBOLD)),
                     )
                     .child(div().flex_1().when(i == 0, |d| {
-                        d.child(bar(
+                        d.h(px(8.)).child(bar(
                             if j == 0 { 1. } else { 0.65 },
                             if j == 0 { c.income } else { c.expense },
                             c.line,
@@ -124,7 +124,9 @@ impl Pocket {
                     ),
             )
         }
-        col()
+        // Reserve a altura do exemplo com gráfico e três linhas de instruções.
+        let content = col()
+            .min_h(px(380.))
             .gap_3()
             .child(
                 label(
@@ -136,7 +138,12 @@ impl Pocket {
             )
             .child(label(step.name, 25., c.ink).font_weight(FontWeight::BOLD))
             .child(label(step.detail, 16., c.sub).line_height(px(23.)))
-            .child(sample)
+            .child(sample.flex_grow().justify_between());
+        div()
+            .id(("tutorial-scroll", i))
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(content)
     }
     pub(super) fn guide(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> Div {
         let i = self.lesson;
@@ -170,6 +177,7 @@ impl Pocket {
             )
         }
         let actions = row()
+            .flex_none()
             .border_t_1()
             .border_color(rgb(c.line))
             .pt_4()
@@ -201,15 +209,19 @@ impl Pocket {
                         }
                     },
                 )
+                .min_w(px(112.))
                 .gap_2()
                 .child(icon("right", 16., c.card)),
             );
+        // Desconte o cabeçalho e o espaçamento da página.
+        let available = w.viewport_size().height - px(132.);
         let details = c
             .panel()
+            .max_h(available)
             .justify_between()
             .child(Self::lesson_content(i, c))
             .child(actions);
-        if small {
+        let guide = if small {
             col().gap_4().child(details).child(menu)
         } else {
             div()
@@ -217,6 +229,11 @@ impl Pocket {
                 .gap(px(18.))
                 .child(menu.w(px(308.)))
                 .child(details.flex_1())
-        }
+        };
+        col()
+            .items_center()
+            .justify_center()
+            .min_h(available)
+            .child(guide.w_full().max_w(px(1040.)).flex_none())
     }
 }

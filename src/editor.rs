@@ -65,7 +65,9 @@ impl Pocket {
         self.error.clear();
         self.notice.clear();
         self.installments = false;
-        let date = if matches!(kind, Form::Plan) {
+        let date = if matches!(kind, Form::Plan)
+            || (self.page == Page::Income && matches!(kind, Form::Income))
+        {
             self.clock
         } else {
             self.date
@@ -117,18 +119,20 @@ impl Pocket {
         cx.notify();
     }
     fn finish(&mut self, text: &str, w: &mut Window, cx: &mut Context<Self>) {
-        self.form = None;
         self.error.clear();
         self.fields.clear();
         self.notice = text.into();
         self.sync();
         apply_theme(&self.store.data().settings.theme, w, cx);
-        if self.page == Page::Settings {
+        if matches!(self.form, Some(Form::Settings | Form::Restore(_))) {
             self.prefs = Self::preferences(&self.store, w, cx);
-            self.theme = self.store.data().settings.theme;
+
             self.last_day = self.store.data().settings.pay_day == 0;
-            self.reload_backups();
+            if self.page == Page::Settings {
+                self.reload_backups();
+            }
         }
+        self.form = None;
         cx.notify();
     }
     fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -175,7 +179,10 @@ impl Pocket {
                     }
                     if !matches!(kind, Form::Plan) {
                         self.date = finance::month_end(day, self.clock);
-                        self.reset_entries(matches!(kind, Form::Income), w, cx);
+                        self.chart_end = self.date;
+                        if self.page == Page::Expenses {
+                            self.reset_entries(matches!(kind, Form::Income), w, cx);
+                        }
                     }
                     Ok("Registro salvo.")
                 }
@@ -210,7 +217,7 @@ impl Pocket {
                         income: parse_brl(&values[0])?,
                         pay_day,
                         reserve: parse_brl(&values[2])?,
-                        theme: self.theme.clone(),
+                        ..self.store.data().settings.clone()
                     };
                     self.store.set_settings(settings)?;
                     Ok("Preferências salvas.")
@@ -381,6 +388,7 @@ impl Pocket {
         match &kind{
             Form::Expense|Form::Income|Form::Plan=>{
                 if matches!(kind,Form::Plan){content=content.child(row().gap_2().child(button("repeat-rule","Mensal",!self.installments,c,cx,|s,_,cx|{s.installments=false;cx.notify()})).child(button("split-rule","Parcelado",self.installments,c,cx,|s,_,cx|{s.installments=true;cx.notify()})));}
+                if matches!(kind,Form::Income){content=content.child(c.note("Registre uma transferência recebida, um Pix ou outra entrada avulsa."));}
                 content=content.child(self.field(0,"Descrição",c)).child(self.field(1,if self.installments{"Valor total da compra (R$)"}else{"Valor (R$)"},c)).child(self.field(2,if matches!(kind,Form::Plan){"Primeiro vencimento (dd/mm/aaaa)"}else{"Data (dd/mm/aaaa)"},c));
                 if self.installments{content=content.child(self.field(3,"Quantidade de parcelas",c));}
                 if !matches!(kind,Form::Income){
@@ -403,9 +411,23 @@ impl Pocket {
             Form::Settings=>unreachable!(),
             Form::Calendar(year)=>content=content.child(self.calendar_grid(*year,c,cx)),
             Form::Tutorial(i)=>content=content.child(Self::lesson_content(*i,c)),
-            Form::Delete(id,plan)=>{
-                let name=if *plan{self.store.data().plans.iter().find(|e|e.id==*id).map(|e|e.name.as_str())}else{self.store.data().entries.iter().find(|e|e.id==*id).map(|e|e.name.as_str())}.unwrap_or("");
-                content=content.child(c.note(if *plan{format!("Os próximos lançamentos de “{name}” serão cancelados. O histórico já registrado será preservado.")}else{format!("O lançamento “{name}” será removido do histórico e dos totais.")}));
+            Form::Delete(id, true) => {
+                if let Some(plan) = self.store.data().plans.iter().find(|p| p.id == *id) {
+                    content = content.child(c.note(format!(
+                        "Os próximos lançamentos de “{}” serão cancelados. O histórico já registrado será preservado.",
+                        plan.name,
+                    )));
+                }
+            }
+            Form::Delete(id, false) => {
+                if let Some(entry) = self.store.data().entries.iter().find(|e| e.id == *id) {
+                    content = content.child(c.note(format!(
+                        "O lançamento “{}” de {} no valor de {} será removido do histórico e dos totais.",
+                        entry.name,
+                        entry.date.format("%d/%m/%Y"),
+                        finance::brl(entry.amount),
+                    )));
+                }
             }
             Form::Restore(p)=>content=content.child(c.note(format!("Os registros atuais serão substituídos pelo conteúdo de {}. O aplicativo guarda uma cópia dos dados atuais antes da restauração.",p.file_name().unwrap_or_default().to_string_lossy()))),
         }
@@ -470,6 +492,7 @@ impl Pocket {
             }
         } else if let Form::Tutorial(i) = kind {
             actions = actions
+                .flex_none()
                 .child(button("skip", "Pular", false, c, cx, |s, w, cx| {
                     s.submit(w, cx)
                 }))
@@ -480,25 +503,28 @@ impl Pocket {
                     cx.notify()
                 }));
             }
-            actions = actions.child(button(
-                "next",
-                if i + 1 < tutorial::LESSONS.len() {
-                    "Continuar"
-                } else {
-                    "Começar"
-                },
-                true,
-                c,
-                cx,
-                move |s, w, cx| {
+            actions = actions.child(
+                button(
+                    "next",
                     if i + 1 < tutorial::LESSONS.len() {
-                        s.form = Some(Form::Tutorial(i + 1));
-                        cx.notify()
+                        "Continuar"
                     } else {
-                        s.submit(w, cx)
-                    }
-                },
-            ));
+                        "Começar"
+                    },
+                    true,
+                    c,
+                    cx,
+                    move |s, w, cx| {
+                        if i + 1 < tutorial::LESSONS.len() {
+                            s.form = Some(Form::Tutorial(i + 1));
+                            cx.notify()
+                        } else {
+                            s.submit(w, cx)
+                        }
+                    },
+                )
+                .min_w(px(104.)),
+            );
         } else if matches!(kind, Form::ConfirmPlan(_)) {
             actions = actions
                 .child(button("back-plan", "Voltar", false, c, cx, |s, _, cx| {
@@ -562,13 +588,20 @@ impl Pocket {
             .justify_center()
             .bg(rgba(0x14273280))
             .occlude()
-            .child(
+            .child(if matches!(kind, Form::Tutorial(_)) {
+                content
+                    .w(px(width))
+                    .max_h(relative(0.94))
+                    .child(actions)
+                    .into_any_element()
+            } else {
                 div()
                     .id("dialog-scroll")
                     .w(px(width))
                     .max_h(relative(0.94))
                     .overflow_y_scroll()
-                    .child(content.child(actions)),
-            )
+                    .child(content.child(actions))
+                    .into_any_element()
+            })
     }
 }

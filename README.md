@@ -10,13 +10,21 @@ A branch `dev` contém a versão em desenvolvimento. Os links de download levam 
 
 ![Tutorial da 0.3.0 com exemplo de receitas, despesas e economia mensal](docs/tutorial.png)
 
-O tutorial tem seis etapas. Selecione uma delas na barra lateral do guia ou avance com **Próximo**. Em **Configurações**, os campos monetários mostram o prefixo R$ e o recebimento permite escolher um dia específico ou o último dia do mês.
+O tutorial tem seis etapas. Selecione uma delas na barra lateral do guia ou avance com **Próximo**. Em **Receitas**, os campos monetários mostram o prefixo R$ e o recebimento permite escolher um dia específico ou o último dia do mês.
+
+Em **Visão geral → Nova receita**, registre um Pix, reembolso ou transferência. Confira as cinco últimas entradas até o mês selecionado ou abra **Receitas** para consultar todo o histórico. A reserva de emergência é um valor de referência e não altera o saldo.
+
+![Planejamento mensal e histórico de entradas](docs/receitas.png)
+
+Em **Configurações**, escolha Jade, Oceano ou Íris e combine a paleta com o modo Claro, Escuro ou Sistema. A escolha é salva ao clicar.
+
+![Prévia das três paletas e opções de aparência](docs/temas.png)
 
 ![Escolha do ícone, remoção e transferência de uma categoria](docs/categorias.gif)
 
 Em **Categorias**, clique no lápis para mudar o nome, escolher entre 12 ícones ou remover a categoria. Se houver despesas ou compromissos, escolha outra categoria antes de clicar em **Transferir e remover**. O histórico é mantido. Para excluir a última categoria, crie outra primeiro.
 
-**Antes de testar a 0.3.0**, exporte um backup e use uma cópia da pasta de dados. O banco é atualizado automaticamente na primeira abertura e a 0.2.0 não consegue abrir o novo formato.
+**Antes de testar a 0.3.0**, exporte um backup e use uma cópia da pasta de dados. O banco é atualizado automaticamente na primeira abertura e a 0.2.0 e compilações anteriores da 0.3.0 não conseguem abrir o novo formato.
 
 ## Baixar e abrir
 
@@ -31,7 +39,7 @@ O sistema precisa de uma sessão gráfica e de um driver compatível com GPUI. E
 
 ![Demonstração do formulário de despesas, calendário e relatórios](docs/registrar-despesa.gif)
 
-- Em **Configurações**, informe sua renda líquida e o dia do recebimento. Escolha **Dia** e digite o número ou selecione **Último dia do mês**. Clique em **Salvar preferências**.
+- Em **Receitas**, informe sua renda líquida e o dia do recebimento. Escolha **Dia** e digite o número ou selecione **Último dia do mês**. Clique em **Salvar preferências**.
 - Em **Visão geral → Nova despesa**, descreva o gasto, informe o valor, confira a data e escolha uma categoria.
 - Em **Despesas**, alterne entre a ordem cronológica e o agrupamento por categoria. Use a busca para localizar um gasto pelo nome. Registre entradas avulsas em **Registrar receita** e confira os valores em **Receitas**.
 - Em **Recorrentes**, escolha **Mensal** para uma assinatura ou **Parcelado** para uma compra. Na compra parcelada, informe o **valor total**. Os vencimentos ocorridos com o aplicativo fechado são lançados na próxima abertura.
@@ -39,7 +47,7 @@ O sistema precisa de uma sessão gráfica e de um driver compatível com GPUI. E
 
 ## Como comparar meses e anos
 
-Abra **Calendário** e clique em um mês para ver o saldo naquele período. Na **Visão geral**, a linha azul indica o saldo acumulado. As barras da esquerda mostram as receitas e as da direita, as despesas. Clique no nome do mês abaixo do gráfico para consultar os valores.
+Abra **Calendário** e clique em um mês para ver o saldo naquele período. Na **Visão geral**, a linha indica o saldo acumulado. As barras da esquerda mostram as receitas e as da direita, as despesas. Clique no nome do mês abaixo do gráfico para consultar os valores. Os seis meses continuam visíveis para você voltar ao período anterior. Use **Pausar** para interromper a animação.
 
 Em **Relatórios**, escolha **Mensal** ou **Anual**. A economia é o que entrou menos o que saiu no período. Se você começou com R$ 500,00, recebeu R$ 1.000,00 e gastou R$ 1.100,00, a economia foi negativa em R$ 100,00 e o saldo final foi R$ 400,00. O período atual inclui apenas os lançamentos até hoje.
 
@@ -54,7 +62,7 @@ Em **Relatórios**, escolha **Mensal** ou **Anual**. A economia é o que entrou 
 
 Em **Configurações → Exportar backup**, o aplicativo cria um arquivo JSON com seus dados na pasta do executável. Guarde uma cópia em um local seguro. Para restaurar, coloque o arquivo `open-pocket-backup-….json` na pasta do aplicativo, clique em **Atualizar lista**, selecione **Importar** e confira o nome antes de confirmar. O Open Pocket cria outra cópia dos registros atuais antes da substituição.
 
-Em **Sobre → Verificar atualização**, o aplicativo consulta a versão publicada no GitHub. Para atualizar, feche o Open Pocket e substitua o executável na pasta onde está `open-pocket.sqlite3`. O backup contém dados financeiros legíveis. Compartilhe apenas arquivos com dados fictícios.
+Em **Configurações → Sobre o Open Pocket → Verificar atualização**, o aplicativo consulta a versão publicada no GitHub. Para atualizar, feche o Open Pocket e substitua o executável na pasta onde está `open-pocket.sqlite3`. O backup contém dados financeiros legíveis. Compartilhe apenas arquivos com dados fictícios.
 
 ## Executar a partir do código-fonte
 
