@@ -6,7 +6,7 @@ Organize as finanças pessoais em uma pasta. O Open Pocket mostra quanto entrou,
 
 ## O que mudou na 0.3.0
 
-A branch `dev` contém a versão em desenvolvimento. Os links de download levam à última versão publicada. Para experimentar as novidades, siga as instruções de compilação abaixo.
+A [versão 0.3.0](https://github.com/NicolasYK/open-pocket/releases/tag/v0.3.0) está disponível para Windows e Ubuntu Desktop de 64 bits. Baixe apenas o arquivo do seu sistema.
 
 ![Tutorial da 0.3.0 com exemplo de receitas, despesas e economia mensal](docs/tutorial.png)
 
@@ -26,7 +26,7 @@ As seis novas categorias são **Pet**, **Presentes**, **Serviços**, **Educaçã
 
 Em **Categorias**, clique no lápis para mudar o nome, escolher entre 17 ícones ou remover a categoria. Se houver despesas ou compromissos, escolha outra categoria antes de clicar em **Transferir e remover**. O histórico é mantido. Para excluir a última categoria, crie outra primeiro.
 
-**Antes de testar a 0.3.0**, exporte um backup e use uma cópia da pasta de dados. O banco é atualizado automaticamente na primeira abertura e a 0.2.0 e compilações anteriores da 0.3.0 não conseguem abrir o novo formato.
+**Antes de atualizar para a 0.3.0**, exporte um backup, feche o aplicativo e guarde uma cópia da pasta. A primeira abertura atualiza o banco automaticamente. A 0.2.0 e as compilações de desenvolvimento anteriores não abrem o novo formato.
 
 ## Baixar e abrir
 
@@ -83,7 +83,7 @@ sudo apt install meson ninja-build bison m4 curl build-essential clang cmake pkg
 Nos dois sistemas, execute os comandos abaixo no terminal.
 
 ```sh
-git clone --branch dev https://github.com/NicolasYK/open-pocket.git
+git clone --branch v0.3.0 https://github.com/NicolasYK/open-pocket.git
 cd open-pocket
 cargo run --locked --release
 ```
