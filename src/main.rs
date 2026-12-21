@@ -13,6 +13,7 @@ use finance::{Palette, Store, Summary, Theme, today};
 use gpui::{prelude::*, *};
 use gpui_component::{Root, input::InputState};
 use std::path::PathBuf;
+const PAGE_SIZE: usize = 10;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/NicolasYK/open-pocket/releases/latest";
 const MONTHS: [&str; 12] = [
@@ -107,6 +108,7 @@ struct Pocket {
     reports: finance::Reports,
     report_year: i32,
     annual: bool,
+    report_point: Option<NaiveDate>,
     receipts: bool,
     prefs: Vec<Entity<InputState>>,
     last_day: bool,
@@ -180,7 +182,7 @@ impl Pocket {
         cx.subscribe(
             &search,
             |s, _, _: &gpui_component::input::InputEvent, cx| {
-                s.shown = 50;
+                s.shown = PAGE_SIZE;
                 cx.notify()
             },
         )
@@ -198,6 +200,7 @@ impl Pocket {
             reports: store.reports(date),
             report_year: date.year(),
             annual: false,
+            report_point: None,
             receipts: false,
             store,
             sum,
@@ -216,7 +219,7 @@ impl Pocket {
             notice: String::new(),
             error: String::new(),
             grouped: false,
-            shown: 50,
+            shown: PAGE_SIZE,
             backups: vec![],
             show_license: false,
             checking: false,
@@ -233,10 +236,11 @@ impl Pocket {
         if matches!(page, Page::Reports | Page::Calendar) {
             self.report_year = self.date.year();
         }
+        self.report_point = None;
         self.page = page;
         self.notice.clear();
         self.form = None;
-        self.shown = 50;
+        self.shown = if page == Page::Reports { 50 } else { PAGE_SIZE };
         if page == Page::Settings {
             self.reload_backups();
         }
@@ -277,7 +281,9 @@ impl Pocket {
                         .font_weight(FontWeight::SEMIBOLD)
                 })
                 .hover(|s| s.bg(rgb(c.wash)))
-                .focus(|s| s.border_1().border_color(rgb(c.accent)))
+                .border_1()
+                .border_color(rgba(0))
+                .focus(|s| s.border_color(rgb(c.ink)))
                 .child(icon(
                     match page {
                         Page::Calendar => "calendar",
@@ -332,7 +338,18 @@ impl Pocket {
             .w_full()
             .flex_wrap()
             .gap_3()
-            .child(label(self.page.title(), 30., c.ink).font_weight(FontWeight::BOLD))
+            .child(
+                label(
+                    self.page.title(),
+                    if w.viewport_size().width < px(880.) {
+                        25.
+                    } else {
+                        30.
+                    },
+                    c.ink,
+                )
+                .font_weight(FontWeight::BOLD),
+            )
             .child(div().flex_1());
         if matches!(self.page, Page::Home | Page::Expenses | Page::Categories) {
             header = header.child(self.period_picker(c, cx));
@@ -350,7 +367,7 @@ impl Pocket {
                     cx,
                     |s, _, cx| s.go(Page::Home, cx),
                 )
-                .border_0()
+                .border_color(rgba(0))
                 .text_color(rgb(c.accent))
                 .bg(rgb(c.bg)),
             );
@@ -402,7 +419,7 @@ impl Pocket {
         body.child(match self.page {
             Page::Home => self.home(c, w, cx),
             Page::Expenses => self.expenses(c, cx),
-            Page::Categories => self.categories(c, cx),
+            Page::Categories => self.categories(c, w, cx),
             Page::Calendar => self.calendar_page(c, cx),
             Page::Tutorial => self.guide(c, w, cx),
             Page::Plans => self.plans(c, cx),

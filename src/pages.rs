@@ -25,7 +25,7 @@ impl Pocket {
     pub(super) fn reset_entries(&mut self, receipts: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.receipts = receipts;
         self.grouped = false;
-        self.shown = 50;
+        self.shown = PAGE_SIZE;
         if !self.search.read(cx).value().is_empty() {
             self.search
                 .update(cx, |input, cx| input.set_value("", w, cx));
@@ -33,57 +33,91 @@ impl Pocket {
     }
 
     pub(super) fn category_name(&self, id: Option<u64>) -> &str {
-        self.store
-            .data()
-            .categories
-            .iter()
-            .find(|v| Some(v.id) == id)
-            .map(|v| v.name.as_str())
+        self.icon_category(id)
+            .map(|cat| cat.name.as_str())
             .unwrap_or("Receita")
     }
     fn expense_icon(&self, e: &Entry) -> &'static str {
-        if let Some(symbol) = self.selected_symbol(e.category) {
-            return symbol;
+        match self.icon_category(e.category) {
+            Some(cat) => Self::category_symbol(cat, Some(&e.name)),
+            None if e.category.is_none() => "income",
+            None => "other",
         }
-        let text = e.name.to_lowercase();
-        if text.contains("café") || text.contains("cafe") {
-            return "coffee";
-        }
-        if text.contains("internet") || text.contains("wi-fi") {
-            return "wifi";
-        }
-        if text.contains("mercado") || text.contains("feira") {
-            return "basket";
-        }
-        self.category_icon(e.category)
     }
-    pub(super) fn selected_symbol(&self, id: Option<u64>) -> Option<&'static str> {
-        let name = self
-            .store
-            .data()
-            .categories
-            .iter()
-            .find(|cat| Some(cat.id) == id)?
-            .icon
-            .as_deref()?;
+    fn icon_category(&self, id: Option<u64>) -> Option<&finance::Category> {
+        let id = id?;
+        self.store.data().categories.iter().find(|cat| cat.id == id)
+    }
+
+    fn explicit_icon(cat: &finance::Category) -> Option<&'static str> {
+        let name = cat.icon.as_deref()?;
         finance::CATEGORY_ICONS.into_iter().find(|&v| v == name)
     }
-    pub(super) fn category_icon(&self, id: Option<u64>) -> &'static str {
-        if let Some(symbol) = self.selected_symbol(id) {
-            return symbol;
+
+    pub(super) fn selected_symbol(&self, id: Option<u64>) -> Option<&'static str> {
+        self.icon_category(id).and_then(Self::explicit_icon)
+    }
+
+    fn category_symbol(cat: &finance::Category, expense: Option<&str>) -> &'static str {
+        if let Some(icon) = Self::explicit_icon(cat) {
+            return icon;
         }
-        match id {
-            Some(1) => "house",
-            Some(2) => "meal",
-            Some(3) => "transit",
-            Some(4) => "health",
-            Some(5) => "leisure",
-            None => "income",
-            _ => "other",
+        let icon = Self::automatic_icon(&cat.name);
+        if let Some(name) = expense {
+            match (icon, Self::automatic_icon(name)) {
+                ("meal", detail @ ("coffee" | "basket")) => return detail,
+                ("house" | "service", "wifi") => return "wifi",
+                _ => {}
+            }
+        }
+        icon
+    }
+
+    pub(super) fn automatic_icon(name: &str) -> &'static str {
+        let key: String = name
+            .chars()
+            .filter_map(|c| match c.to_ascii_lowercase() {
+                'á' | 'à' | 'ã' | 'â' | 'Á' | 'À' | 'Ã' | 'Â' => Some('a'),
+                'é' | 'ê' | 'É' | 'Ê' => Some('e'),
+                'í' | 'Í' => Some('i'),
+                'ó' | 'ô' | 'õ' | 'Ó' | 'Ô' | 'Õ' => Some('o'),
+                'ú' | 'ü' | 'Ú' | 'Ü' => Some('u'),
+                'ç' | 'Ç' => Some('c'),
+                c if c.is_alphanumeric() => Some(c),
+                _ => None,
+            })
+            .collect();
+        match key.as_str() {
+            "moradia" | "casa" | "lar" | "habitacao" | "aluguel" | "condominio" => "house",
+            "alimentacao" | "comida" | "refeicao" | "refeicoes" | "restaurante"
+            | "restaurantes" | "delivery" | "lanche" | "lanches" => "meal",
+            "mercado" | "supermercado" | "supermercados" | "feira" | "compras" | "mercearia" => {
+                "basket"
+            }
+            "cafe" | "cafes" | "cafeteria" | "cafedamanha" => "coffee",
+            "transporte" | "transportes" | "mobilidade" | "carro" | "combustivel" | "gasolina"
+            | "onibus" | "uber" => "transit",
+            "saude" | "farmacia" | "medicamentos" | "remedios" | "consultas" | "planodesaude" => {
+                "health"
+            }
+            "lazer" | "diversao" | "entretenimento" | "viagem" | "viagens" | "cinema" => "leisure",
+            "outro" | "outros" | "outras" | "diversos" | "miscelanea" => "other",
+            "pet" | "pets" | "animais" | "animaisdeestimacao" | "petshop" | "veterinario" => "pet",
+            "presente" | "presentes" | "lembrancas" => "gift",
+            "servico" | "servicos" | "manutencao" | "reparos" => "service",
+            "educacao" | "educacaocursos" | "curso" | "cursos" | "estudo" | "estudos"
+            | "escola" | "faculdade" | "ensino" => "education",
+            "cuidadospessoais" | "cuidadopessoal" | "autocuidado" | "beleza" | "higiene"
+            | "higienepessoal" | "salao" => "care",
+            "internet" | "wifi" | "bandalarga" | "telefonia" | "internetetelefonia" => "wifi",
+            "banco" | "bancos" | "tarifasbancarias" | "financas" => "bank",
+            "assinatura" | "assinaturas" | "recorrentes" | "mensalidades" => "repeat",
+            _ => "custom",
         }
     }
+
     fn tint(id: Option<u64>, c: Colors) -> u32 {
-        let colors = if c.card == Colors::new(true).card {
+        let colors = if c.dark {
             [0x56bf98, 0x96a6ff, 0xf29072, 0xdb90cc, 0xdbb256]
         } else {
             RANK_COLORS
@@ -145,7 +179,7 @@ impl Pocket {
                 )
                 .px_0()
                 .w(px(36.))
-                .border_0()
+                .border_color(rgba(0))
                 .bg(rgb(c.card))
                 .child(icon("trash", 17., c.sub)),
             );
@@ -250,7 +284,7 @@ impl Pocket {
                         s.go(Page::Expenses, cx)
                     })
                     .bg(rgb(c.card))
-                    .border_0()
+                    .border_color(rgba(0))
                     .gap_2()
                     .px_2()
                     .text_color(rgb(c.accent))
@@ -281,7 +315,7 @@ impl Pocket {
                         button("all-cat", "Ver todas", false, c, cx, |s, _, cx| {
                             s.go(Page::Categories, cx)
                         })
-                        .border_0()
+                        .border_color(rgba(0))
                         .gap_2()
                         .px_2()
                         .text_color(rgb(c.accent))
@@ -307,7 +341,7 @@ impl Pocket {
                         button("all-income", "Ver todas", false, c, cx, |s, _, cx| {
                             s.go(Page::Income, cx)
                         })
-                        .border_0()
+                        .border_color(rgba(0))
                         .gap_2()
                         .px_2()
                         .text_color(rgb(c.accent))
@@ -359,6 +393,7 @@ impl Pocket {
                             c,
                             cx,
                             |s, _, cx| {
+                                s.shown = PAGE_SIZE;
                                 s.receipts = false;
                                 s.grouped = false;
                                 cx.notify()
@@ -371,6 +406,7 @@ impl Pocket {
                             c,
                             cx,
                             |s, _, cx| {
+                                s.shown = PAGE_SIZE;
                                 s.receipts = false;
                                 s.grouped = true;
                                 cx.notify()
@@ -383,6 +419,7 @@ impl Pocket {
                             c,
                             cx,
                             |s, _, cx| {
+                                s.shown = PAGE_SIZE;
                                 s.receipts = true;
                                 cx.notify()
                             },
@@ -454,13 +491,13 @@ impl Pocket {
         }
         if more {
             panel = panel.child(button("more", "Mostrar mais", false, c, cx, |s, _, cx| {
-                s.shown += 50;
+                s.shown += PAGE_SIZE;
                 cx.notify()
             }));
         }
         panel
     }
-    pub(super) fn categories(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+    pub(super) fn categories(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> Div {
         let mut all = c
             .panel()
             .gap_2()
@@ -484,7 +521,7 @@ impl Pocket {
                             .rounded_md()
                             .bg(rgba(tint << 8 | 25))
                             .justify_center()
-                            .child(icon(self.category_icon(Some(id)), 19., tint)),
+                            .child(icon(Self::category_symbol(cat, None), 19., tint)),
                     )
                     .child(
                         label(cat.name.clone(), 16., c.ink)
@@ -492,7 +529,9 @@ impl Pocket {
                             .font_weight(FontWeight::BOLD)
                             .truncate(),
                     )
-                    .child(div().w(relative(0.2)).child(bar(share, tint, c.line, 5.)))
+                    .when(w.viewport_size().width >= px(930.), |d| {
+                        d.child(div().w(relative(0.2)).child(bar(share, tint, c.line, 5.)))
+                    })
                     .child(
                         c.note(format!("{:.1}%", share * 100.).replace('.', ","))
                             .w(px(52.))
@@ -516,7 +555,7 @@ impl Pocket {
                         .px_0()
                         .w(px(32.))
                         .bg(rgb(c.card))
-                        .border_0()
+                        .border_color(rgba(0))
                         .child(icon("edit", 17., c.sub)),
                     ),
             );
@@ -569,7 +608,7 @@ impl Pocket {
                             move |s, w, cx| s.edit(Form::Delete(id, true), w, cx),
                         )
                         .bg(rgb(c.card))
-                        .border_0()
+                        .border_color(rgba(0))
                         .text_color(rgb(c.sub)),
                     ),
             );
@@ -720,7 +759,7 @@ impl Pocket {
             .when(entries.len() > self.shown, |p| {
                 p.child(
                     button("more-income", "Mostrar mais", false, c, cx, |s, _, cx| {
-                        s.shown += 50;
+                        s.shown += PAGE_SIZE;
                         cx.notify()
                     })
                     .mt_3(),
@@ -766,8 +805,9 @@ impl Pocket {
             (Palette::Jade, "Jade"),
             (Palette::Oceano, "Oceano"),
             (Palette::Iris, "Íris"),
+            (Palette::Retro, "Retrô"),
         ] {
-            let sample = Colors::new(c.card == Colors::new(true).card).tinted(palette);
+            let sample = Colors::new(c.dark).tinted(palette);
             let side = col()
                 .p_2()
                 .w(relative(0.24))
@@ -775,7 +815,7 @@ impl Pocket {
                 .bg(rgb(sample.card))
                 .gap_1()
                 .children(
-                    [sample.accent, c.line, c.line, c.line]
+                    [sample.accent, sample.line, sample.line, sample.line]
                         .into_iter()
                         .map(|color| div().h(px(4.)).rounded_sm().bg(rgb(color))),
                 );
@@ -801,7 +841,6 @@ impl Pocket {
                 .p_3()
                 .gap_2()
                 .when(active, |b| b.border_2().border_color(rgb(c.accent)))
-                .focus(move |s| palette_focus(s, c))
                 .child(
                     row()
                         .w_full()
@@ -904,6 +943,45 @@ impl Pocket {
         }).detach();
     }
     pub(super) fn notes(&self, c: Colors) -> Div {
-        col().max_w(px(720.)).gap_4().child(c.panel().child(c.title(format!("Versão {VERSION}"))).child(c.note("Em desenvolvimento")).child(c.title("Novidades")).child("Registre transferências em Receitas e consulte sua reserva na Visão geral. Escolha ícones e transfira despesas e compromissos ao remover categorias.").child(c.title("Melhorias")).child("Temas Jade, Oceano e Íris, navegação entre meses no gráfico e tutorial centralizado em seis passos.").child(c.title("Correções")).child("O foco permanece dentro dos botões. Os ícones automáticos são preservados ao renomear categorias antigas.")).child(c.panel().child(c.title("Versão 0.2.0")).child(c.note("15 de dezembro de 2026")).child(c.title("Novidades")).child("Calendário, gráfico de seis meses e relatórios mensais e anuais.").child(c.title("Melhorias")).child("Nova identidade visual e temas com maior contraste.").child(c.title("Qualidade de vida")).child("Busca de lançamentos, consulta de receitas e preferências na mesma tela.").child(c.title("Correções")).child("Confirmação de vencimentos anteriores e proteção contra valores fora do limite.")).child(c.panel().child(c.title("Versão 0.1.0")).child(c.note("12 de dezembro de 2026")).child(c.title("Novidades")).child("Visão geral, despesas por categoria, renda automática e compras parceladas.").child(c.title("Qualidade de vida")).child("Tutorial ilustrado, temas claro e escuro e backup portátil.").child(c.title("Correções")).child("Cálculo de saldo por data, histórico entre meses e alinhamento dos cartões da visão geral."))
+        col().max_w(px(720.)).gap_4().child(c.panel().child(c.title(format!("Versão {VERSION}"))).child(c.note("Em desenvolvimento")).child(c.title("Novidades")).child("Registre transferências em Receitas e consulte sua reserva na Visão geral. Escolha entre 17 ícones e transfira despesas ao remover categorias. Despesas e receitas aparecem em grupos de dez.").child(c.title("Melhorias")).child("Gráficos de economia mensal e anual, temas Jade, Oceano, Íris e Retrô, navegação entre meses no gráfico e tutorial centralizado em seis passos.").child(c.title("Correções")).child("O foco usa contorno sem faixa inferior. Os ícones automáticos acompanham o nome da categoria.")).child(c.panel().child(c.title("Versão 0.2.0")).child(c.note("15 de dezembro de 2026")).child(c.title("Novidades")).child("Calendário, gráfico de seis meses e relatórios mensais e anuais.").child(c.title("Melhorias")).child("Nova identidade visual e temas com maior contraste.").child(c.title("Qualidade de vida")).child("Busca de lançamentos, consulta de receitas e preferências na mesma tela.").child(c.title("Correções")).child("Confirmação de vencimentos anteriores e proteção contra valores fora do limite.")).child(c.panel().child(c.title("Versão 0.1.0")).child(c.note("12 de dezembro de 2026")).child(c.title("Novidades")).child("Visão geral, despesas por categoria, renda automática e compras parceladas.").child(c.title("Qualidade de vida")).child("Tutorial ilustrado, temas claro e escuro e backup portátil.").child(c.title("Correções")).child("Cálculo de saldo por data, histórico entre meses e alinhamento dos cartões da visão geral."))
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::{Pocket, finance};
+
+    #[test]
+    fn automatic_categories_follow_names_even_after_renaming() {
+        let mut cat = finance::Category {
+            id: 1,
+            name: "Alimentação".into(),
+            icon: None,
+        };
+        assert_eq!(Pocket::category_symbol(&cat, None), "meal");
+        assert_eq!(Pocket::category_symbol(&cat, Some("Café")), "coffee");
+        cat.name = "Casa".into();
+        assert_eq!(Pocket::category_symbol(&cat, Some("Café")), "house");
+        assert_eq!(Pocket::category_symbol(&cat, Some("Wi-Fi")), "wifi");
+        cat.icon = Some("house".into());
+        assert_eq!(Pocket::category_symbol(&cat, Some("Internet")), "house");
+    }
+
+    #[test]
+    fn category_aliases_and_accents() {
+        for (name, expected) in [
+            ("  CURSOS ", "education"),
+            ("Pet", "pet"),
+            ("Presentes", "gift"),
+            ("SERVIÇOS", "service"),
+            ("Educacao", "education"),
+            ("Cuidados  pessoais", "care"),
+            ("Internet", "wifi"),
+            ("Alimentac\u{327}a\u{303}o", "meal"),
+            ("Outros", "other"),
+            ("Minha casa de praia", "custom"),
+        ] {
+            assert_eq!(Pocket::automatic_icon(name), expected, "{name}");
+        }
     }
 }

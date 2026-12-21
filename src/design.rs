@@ -9,10 +9,43 @@ impl AssetSource for Assets {
             match path { $($name => Some(Cow::Borrowed(include_bytes!(concat!("../assets/", $name, ".svg")).as_slice())),)* _ => None }
         } }
         Ok(icons!(
-            "pocket", "home", "expenses", "category", "repeat", "settings", "about", "notes",
-            "basket", "transit", "wifi", "meal", "coffee", "health", "leisure", "reports",
-            "calendar", "left", "right", "plus", "other", "income", "check", "down", "trash",
-            "custom", "guide", "house", "edit", "bank", "download", "close"
+            "pocket",
+            "home",
+            "expenses",
+            "category",
+            "repeat",
+            "settings",
+            "about",
+            "notes",
+            "basket",
+            "transit",
+            "wifi",
+            "meal",
+            "coffee",
+            "health",
+            "leisure",
+            "reports",
+            "calendar",
+            "left",
+            "right",
+            "plus",
+            "other",
+            "income",
+            "check",
+            "down",
+            "trash",
+            "custom",
+            "guide",
+            "house",
+            "edit",
+            "bank",
+            "download",
+            "close",
+            "pet",
+            "gift",
+            "service",
+            "education",
+            "care"
         ))
     }
     fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
@@ -29,6 +62,7 @@ pub fn icon(name: &'static str, size: f32, color: u32) -> Svg {
 #[derive(Clone, Copy)]
 pub struct Colors {
     pub interactive: bool,
+    pub dark: bool,
     pub bg: u32,
     pub card: u32,
     pub ink: u32,
@@ -47,6 +81,7 @@ impl Colors {
         if dark {
             Self {
                 interactive: true,
+                dark,
                 bg: 0x141a20,
                 card: 0x1d252d,
                 ink: 0xf1f5f7,
@@ -63,6 +98,7 @@ impl Colors {
         } else {
             Self {
                 interactive: true,
+                dark,
                 bg: 0xf5f6f8,
                 card: 0xffffff,
                 ink: 0x17242d,
@@ -80,9 +116,44 @@ impl Colors {
     }
     pub fn tinted(mut self, palette: crate::finance::Palette) -> Self {
         use crate::finance::Palette::*;
-        let dark = self.bg == 0x141a20;
+        let dark = self.dark;
+        if palette == Retro {
+            return if dark {
+                Self {
+                    bg: 0x102d31,
+                    card: 0x193c40,
+                    ink: 0xfff5de,
+                    sub: 0xb7cfca,
+                    control: 0x85aba6,
+                    line: 0x35575a,
+                    wash: 0x6b4f28,
+                    accent: 0xffc66b,
+                    income: 0x7bddc5,
+                    expense: 0xff9879,
+                    negative: 0xffa68c,
+                    balance: 0xffcf79,
+                    ..self
+                }
+            } else {
+                Self {
+                    bg: 0xf6efdb,
+                    card: 0xfffcf1,
+                    ink: 0x18383b,
+                    sub: 0x506460,
+                    control: 0x73847b,
+                    line: 0xdad7bc,
+                    wash: 0xffe6aa,
+                    accent: 0x85440d,
+                    income: 0x117263,
+                    expense: 0xbc4a2c,
+                    negative: 0x9e371f,
+                    balance: 0x99540f,
+                    ..self
+                }
+            };
+        }
         (self.bg, self.wash, self.accent, self.balance) = match (palette, dark) {
-            (Jade, _) => return self,
+            (Jade | Retro, _) => return self,
             (Oceano, false) => (0xf2f6fb, 0xe0eefc, 0x175ea2, 0x2259a5),
             (Oceano, true) => (0x101b27, 0x203f5d, 0x91caff, 0x91caff),
             (Iris, false) => (0xf7f5fb, 0xeee7fc, 0x68409c, 0x7145ae),
@@ -135,13 +206,6 @@ pub fn bar(fraction: f32, color: u32, track: u32, height: f32) -> Div {
                 .bg(rgb(color)),
         )
 }
-pub fn palette_focus<S: Styled>(s: S, c: Colors) -> S {
-    s.border_color(rgb(c.balance)).bg(linear_gradient(
-        180.,
-        linear_color_stop(rgb(c.card), 0.96),
-        linear_color_stop(rgb(c.balance), 0.97),
-    ))
-}
 pub fn button<T: 'static>(
     id: impl Into<ElementId>,
     title: impl Into<SharedString>,
@@ -170,16 +234,7 @@ pub fn button<T: 'static>(
         .text_size(px(15.))
         .children((!title.is_empty()).then_some(title))
         .hover(move |s| s.bg(rgb(if primary { c.ink } else { c.wash })))
-        .focus(move |s| {
-            // Faixa interna de foco, inclusive em botões sem borda.
-            let fill = if primary { c.accent } else { c.card };
-            let stripe = if primary { c.card } else { c.balance };
-            s.border_color(rgb(c.ink)).bg(linear_gradient(
-                180.,
-                linear_color_stop(rgb(fill), 0.89),
-                linear_color_stop(rgb(stripe), 0.90),
-            ))
-        })
+        .focus(move |s| s.border_color(rgb(c.ink)))
         .on_click(cx.listener(move |v, _, w, cx| click(v, w, cx)))
         .on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
             if matches!(e.keystroke.key.as_str(), "enter" | "space") {

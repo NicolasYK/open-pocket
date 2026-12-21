@@ -16,13 +16,15 @@ Em **Visão geral → Nova receita**, registre um Pix, reembolso ou transferênc
 
 ![Planejamento mensal e histórico de entradas](docs/receitas.png)
 
-Em **Configurações**, escolha Jade, Oceano ou Íris e combine a paleta com o modo Claro, Escuro ou Sistema. A escolha é salva ao clicar.
+Em **Configurações**, escolha Jade, Oceano, Íris ou Retrô e combine a paleta com o modo Claro, Escuro ou Sistema. A escolha é salva ao clicar.
 
-![Prévia das três paletas e opções de aparência](docs/temas.png)
+![Prévia das quatro paletas e opções de aparência](docs/temas.png)
 
-![Escolha do ícone, remoção e transferência de uma categoria](docs/categorias.gif)
+![Ícones de categoria e seleção automática](docs/editar-categoria.png)
 
-Em **Categorias**, clique no lápis para mudar o nome, escolher entre 12 ícones ou remover a categoria. Se houver despesas ou compromissos, escolha outra categoria antes de clicar em **Transferir e remover**. O histórico é mantido. Para excluir a última categoria, crie outra primeiro.
+As seis novas categorias são **Pet**, **Presentes**, **Serviços**, **Educação**, **Cuidados pessoais** e **Internet**. Com **Automático pelo nome**, Alimentação usa talheres, Casa usa uma casa e Cursos usa um capelo. Se um ícone tiver sido escolhido manualmente, clique no lápis e selecione **Automático pelo nome** para voltar à sugestão.
+
+Em **Categorias**, clique no lápis para mudar o nome, escolher entre 17 ícones ou remover a categoria. Se houver despesas ou compromissos, escolha outra categoria antes de clicar em **Transferir e remover**. O histórico é mantido. Para excluir a última categoria, crie outra primeiro.
 
 **Antes de testar a 0.3.0**, exporte um backup e use uma cópia da pasta de dados. O banco é atualizado automaticamente na primeira abertura e a 0.2.0 e compilações anteriores da 0.3.0 não conseguem abrir o novo formato.
 
@@ -41,6 +43,7 @@ O sistema precisa de uma sessão gráfica e de um driver compatível com GPUI. E
 
 - Em **Receitas**, informe sua renda líquida e o dia do recebimento. Escolha **Dia** e digite o número ou selecione **Último dia do mês**. Clique em **Salvar preferências**.
 - Em **Visão geral → Nova despesa**, descreva o gasto, informe o valor, confira a data e escolha uma categoria.
+- **Despesas** e **Receitas** mostram os dez lançamentos mais recentes. Clique em **Mostrar mais** para consultar os próximos dez.
 - Em **Despesas**, alterne entre a ordem cronológica e o agrupamento por categoria. Use a busca para localizar um gasto pelo nome. Registre entradas avulsas em **Registrar receita** e confira os valores em **Receitas**.
 - Em **Recorrentes**, escolha **Mensal** para uma assinatura ou **Parcelado** para uma compra. Na compra parcelada, informe o **valor total**. Os vencimentos ocorridos com o aplicativo fechado são lançados na próxima abertura.
 - Em **Categorias**, acompanhe os percentuais e crie grupos para despesas que deseja acompanhar separadamente.
@@ -49,7 +52,11 @@ O sistema precisa de uma sessão gráfica e de um driver compatível com GPUI. E
 
 Abra **Calendário** e clique em um mês para ver o saldo naquele período. Na **Visão geral**, a linha indica o saldo acumulado. As barras da esquerda mostram as receitas e as da direita, as despesas. Clique no nome do mês abaixo do gráfico para consultar os valores. Os seis meses continuam visíveis para você voltar ao período anterior. Use **Pausar** para interromper a animação.
 
-Em **Relatórios**, escolha **Mensal** ou **Anual**. A economia é o que entrou menos o que saiu no período. Se você começou com R$ 500,00, recebeu R$ 1.000,00 e gastou R$ 1.100,00, a economia foi negativa em R$ 100,00 e o saldo final foi R$ 400,00. O período atual inclui apenas os lançamentos até hoje.
+![Gráfico de economia mensal e valores por período](docs/relatorios.png)
+
+Em **Relatórios**, escolha **Mensal** ou **Anual**. Selecione uma barra para conferir o valor exato. As barras acima do zero mostram economia positiva e as de baixo mostram déficit. Um ponto no eixo indica que o resultado foi zero. O gráfico anual mostra até oito anos recentes. Os demais continuam na lista.
+
+A economia é o que entrou menos o que saiu no período. Se você começou com R$ 500,00, recebeu R$ 1.000,00 e gastou R$ 1.100,00, a economia foi negativa em R$ 100,00 e o saldo final foi R$ 400,00. O período atual inclui apenas os lançamentos até hoje.
 
 <details>
 <summary>Ver o tema escuro</summary>

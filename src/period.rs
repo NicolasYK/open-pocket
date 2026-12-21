@@ -2,6 +2,15 @@ use super::*;
 use chrono::Months;
 use finance::brl;
 
+fn savings_color(c: Colors, value: i64) -> u32 {
+    match value.signum() {
+        -1 => c.negative,
+        0 => c.sub,
+        _ if c.dark => c.income,
+        _ => 0x106b51,
+    }
+}
+
 pub(super) fn chart_dates(
     date: NaiveDate,
     end: NaiveDate,
@@ -27,7 +36,7 @@ impl Pocket {
         self.chart_end = self.date;
         self.form = None;
         self.sum = self.store.summary(self.date);
-        self.shown = 50;
+        self.shown = PAGE_SIZE;
         cx.notify()
     }
     pub(super) fn period_picker(&self, c: Colors, cx: &mut Context<Self>) -> Div {
@@ -52,7 +61,7 @@ impl Pocket {
                         move |s, w, cx| s.edit(Form::Calendar(month.year()), w, cx),
                     )
                     .bg(rgb(c.card))
-                    .border_0()
+                    .border_color(rgba(0))
                     .gap_2()
                     .child(icon("calendar", 17., c.accent)),
                 );
@@ -66,7 +75,7 @@ impl Pocket {
                         .px_0()
                         .w(px(38.))
                         .bg(rgb(c.card))
-                        .border_0()
+                        .border_color(rgba(0))
                         .child(icon(symbol, 18., c.ink)),
                     )
                 } else {
@@ -161,31 +170,33 @@ impl Pocket {
         let mut line = row()
             .bg(rgb(c.card))
             .border_1()
-            .border_color(rgb(c.line))
+            .border_color(rgb(c.control))
             .rounded(px(9.));
         for (step, id) in [(-1, "left"), (0, "year"), (1, "right")] {
             let target = year + step;
             if step == 0 {
                 line = line.child(
                     button(id, year.to_string(), false, c, cx, |s, _, cx| {
+                        s.report_point = None;
                         s.report_year = s.clock.year();
                         cx.notify()
                     })
-                    .border_0()
+                    .border_color(rgba(0))
                     .bg(rgb(c.card))
-                    .w(px(112.))
+                    .w(px(76.))
                     .text_size(px(16.)),
                 );
             } else if (1..=self.clock.year()).contains(&target) {
                 line = line.child(
                     button(id, "", false, c, cx, move |s, _, cx| {
+                        s.report_point = None;
                         s.report_year = target;
                         cx.notify()
                     })
                     .px_0()
                     .w(px(40.))
                     .bg(rgb(c.card))
-                    .border_0()
+                    .border_color(rgba(0))
                     .child(icon(id, 18., c.ink)),
                 )
             } else {
@@ -272,6 +283,161 @@ impl Pocket {
         }
         panel
     }
+    fn savings_chart(&self, rows: &[&finance::Report], c: Colors, cx: &mut Context<Self>) -> Div {
+        let name = |date: NaiveDate| {
+            if self.annual {
+                date.year().to_string()
+            } else {
+                MONTHS[date.month0() as usize][..3].to_owned()
+            }
+        };
+        let selected = rows
+            .iter()
+            .find(|r| self.report_point == Some(r.start))
+            .copied()
+            .unwrap_or(rows[0]);
+        let high = rows.iter().map(|r| r.savings()).max().unwrap().max(0);
+        let low = rows.iter().map(|r| r.savings()).min().unwrap().min(0);
+        let span = (high as f64 - low as f64).max(1.);
+        let top = if high == low {
+            56.
+        } else {
+            (112. * high as f64 / span) as f32
+        };
+        let tick = |cents: i64, y: f32| {
+            let value = brl(cents);
+            let text = if cents.unsigned_abs() >= 100_000_000 {
+                format!("R$ {:.1} mi", cents as f64 / 100_000_000.).replace('.', ",")
+            } else if cents.unsigned_abs() >= 1_000_000 {
+                format!("R$ {:.1} mil", cents as f64 / 100_000.).replace('.', ",")
+            } else {
+                value.trim_end_matches(",00").to_owned()
+            };
+            label(text, 12., c.sub).absolute().right(px(6.)).top(px(y))
+        };
+        let axis = div()
+            .relative()
+            .w(px(74.))
+            .flex_none()
+            .child(tick(0, top))
+            .when(high > 0 && top > 16., |a| a.child(tick(high, 0.)))
+            .when(low < 0 && top < 96., |a| a.child(tick(low, 112.)));
+        let mut bars = row().items_start().child(axis);
+        for r in rows.iter().rev() {
+            let date = r.start;
+            let savings = r.savings();
+            let h = (112. * savings.unsigned_abs() as f64 / span) as f32;
+            let active = selected.start == date;
+            let bar = |color| {
+                div()
+                    .w(relative(0.48))
+                    .max_w(px(52.))
+                    .h(px(h.max(1.)))
+                    .rounded(px(3.))
+                    .bg(rgb(color))
+            };
+            let column =
+                button(
+                    ("saving", date.num_days_from_ce() as usize),
+                    "",
+                    false,
+                    c,
+                    cx,
+                    move |s, _, cx| {
+                        s.report_point = Some(date);
+                        cx.notify()
+                    },
+                )
+                .flex_1()
+                .flex_col()
+                .px_0()
+                .py_1()
+                .border_color(rgba(0))
+                .when(active, |b| b.bg(rgb(c.wash)))
+                .child(
+                    col()
+                        .items_center()
+                        .justify_end()
+                        .w_full()
+                        .h(px(top))
+                        .when(high > 0 && top > 16., |v| {
+                            v.border_t_1().border_color(rgb(c.line))
+                        })
+                        .when(savings > 0, |d| d.child(bar(c.income))),
+                )
+                .child(div().relative().h(px(1.)).w_full().bg(rgb(c.control)).when(
+                    savings == 0,
+                    |v| {
+                        v.child(
+                            row()
+                                .absolute()
+                                .w_full()
+                                .top(px(-3.))
+                                .justify_center()
+                                .child(div().size(px(7.)).rounded_full().bg(rgb(c.sub))),
+                        )
+                    },
+                ))
+                .child(
+                    col()
+                        .items_center()
+                        .w_full()
+                        .h(px(112. - top))
+                        .when(low < 0 && top < 96., |v| {
+                            v.border_b_1().border_color(rgb(c.line))
+                        })
+                        .when(savings < 0, |d| d.child(bar(c.expense))),
+                )
+                .child(
+                    label(name(date), 14., if active { c.accent } else { c.sub })
+                        .mt_2()
+                        .when(active, |d| d.font_weight(FontWeight::BOLD).underline()),
+                );
+            bars = bars.child(column);
+        }
+        let partial = selected.start.year() == self.clock.year()
+            && (self.annual || selected.start.month() == self.clock.month());
+        let caption = if self.annual {
+            name(selected.start)
+        } else {
+            MONTHS[selected.start.month0() as usize].to_owned()
+        };
+        let result = selected.savings();
+        col()
+            .gap_3()
+            .py_3()
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        label(
+                            if self.annual {
+                                "Economia por ano"
+                            } else {
+                                "Economia por mês"
+                            },
+                            17.,
+                            c.ink,
+                        )
+                        .font_weight(FontWeight::BOLD),
+                    )
+                    .child(div().flex_1())
+                    .child(c.note(format!(
+                        "{caption}{}",
+                        if partial { " (parcial)" } else { "" }
+                    )))
+                    .child(
+                        label(
+                            format!("{}{}", if result > 0 { "+" } else { "" }, brl(result)),
+                            17.,
+                            savings_color(c, result),
+                        )
+                        .font_weight(FontWeight::BOLD),
+                    ),
+            )
+            .child(bars)
+    }
     pub(super) fn report_list(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let year = self.report_year;
         let tabs = row()
@@ -283,11 +449,13 @@ impl Pocket {
                 c,
                 cx,
                 |s, _, cx| {
+                    s.report_point = None;
                     s.annual = false;
                     cx.notify()
                 },
             ))
             .child(button("annual", "Anual", self.annual, c, cx, |s, _, cx| {
+                s.report_point = None;
                 s.annual = true;
                 cx.notify()
             }))
@@ -297,24 +465,35 @@ impl Pocket {
         } else {
             format!("Resumo de {year}")
         };
-        let mut block=c.panel().gap_1().child(tabs.child(c.title(title))).child(c.note("Economia é a diferença entre receitas e despesas. O saldo inclui períodos anteriores. O período atual é parcial.").py_2());
+        let reports = if self.annual {
+            &self.reports.yearly
+        } else {
+            &self.reports.monthly
+        };
+        let rows: Vec<_> = reports
+            .iter()
+            .filter(|r| self.annual || r.start.year() == year)
+            .take(self.shown + 1)
+            .collect();
+        let mut block = c.panel().gap_1().child(tabs.child(c.title(title)));
+        if rows.is_empty() {
+            return block.child(c.note("Nenhum lançamento neste ano.").py_4());
+        }
+        let n = if self.annual {
+            rows.len().min(8)
+        } else {
+            rows.len()
+        };
+        block = block.child(self.savings_chart(&rows[..n],c,cx))
+            .when(n<rows.len(),|p|p.child(c.note("O gráfico mostra os oito anos mais recentes.")))
+            .child(c.note("Economia é a diferença entre receitas e despesas. O saldo inclui períodos anteriores. Selecione uma barra para ver o valor.").py_2());
         let cell = |text: String, color| label(text, 15., color).flex_1().text_right();
         let mut head = row().child(c.note("Período").w(px(118.)));
         for h in ["Receitas", "Despesas", "Economia", "Saldo final"] {
             head = head.child(cell(h.into(), c.sub))
         }
         block = block.child(head);
-        let reports = if self.annual {
-            &self.reports.yearly
-        } else {
-            &self.reports.monthly
-        };
-        let mut count = 0;
-        for r in reports
-            .iter()
-            .filter(|r| self.annual || r.start.year() == year)
-            .take(self.shown + 1)
-        {
+        for (count, r) in rows.into_iter().enumerate() {
             if count == self.shown {
                 return block.child(button(
                     "more-years",
@@ -328,7 +507,7 @@ impl Pocket {
                     },
                 ));
             }
-            count += 1;
+
             let date = r.start;
             let name = if self.annual {
                 date.year().to_string()
@@ -347,6 +526,7 @@ impl Pocket {
                     .child(
                         button(("period", count), name, false, c, cx, move |s, w, cx| {
                             if s.annual {
+                                s.report_point = None;
                                 s.report_year = date.year();
                                 s.annual = false;
                                 cx.notify()
@@ -366,24 +546,13 @@ impl Pocket {
                     .child(cell(brl(r.income), c.ink))
                     .child(cell(brl(r.expenses), c.ink))
                     .child(
-                        cell(
-                            format!("{sign}{}", brl(savings)),
-                            if savings < 0 {
-                                c.negative
-                            } else if savings > 0 {
-                                c.accent
-                            } else {
-                                c.sub
-                            },
-                        )
-                        .font_weight(FontWeight::BOLD),
+                        cell(format!("{sign}{}", brl(savings)), savings_color(c, savings))
+                            .font_weight(FontWeight::BOLD),
                     )
                     .child(cell(brl(r.balance), c.ink)),
             );
         }
-        block.when(count == 0, |b| {
-            b.child(c.note("Nenhum lançamento neste ano."))
-        })
+        block
     }
     pub(super) fn chart(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let first = self.chart_end.with_day(1).unwrap();
@@ -420,7 +589,7 @@ impl Pocket {
                 })
                 .flex_1()
                 .min_h(px(24.))
-                .border_0()
+                .border_color(rgba(0))
                 .px_0()
                 .when(active, |s| s.underline().font_weight(FontWeight::BOLD))
                 .bg(rgb(if active { c.wash } else { c.card }))

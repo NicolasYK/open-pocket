@@ -9,9 +9,24 @@ use tempfile::NamedTempFile;
 
 type Result<T> = std::result::Result<T, String>;
 const DATA: &str = "open-pocket.sqlite3";
-pub const CATEGORY_ICONS: [&str; 12] = [
-    "meal", "basket", "leisure", "house", "health", "transit", "other", "wifi", "coffee", "bank",
-    "repeat", "custom",
+pub const CATEGORY_ICONS: [&str; 17] = [
+    "meal",
+    "basket",
+    "leisure",
+    "house",
+    "health",
+    "transit",
+    "other",
+    "wifi",
+    "coffee",
+    "bank",
+    "repeat",
+    "custom",
+    "pet",
+    "gift",
+    "service",
+    "education",
+    "care",
 ];
 const FORMAT: u16 = 1;
 const LIMIT: u64 = 64 * 1024 * 1024;
@@ -91,6 +106,7 @@ pub enum Palette {
     Jade,
     Oceano,
     Iris,
+    Retro,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -274,6 +290,15 @@ fn valid_date(date: NaiveDate) -> bool {
     (1..=9999).contains(&date.year())
 }
 
+const V4_CATEGORIES: [&str; 6] = [
+    "Pet",
+    "Presentes",
+    "Serviços",
+    "Educação",
+    "Cuidados pessoais",
+    "Internet",
+];
+
 impl Default for Ledger {
     fn default() -> Self {
         let names = [
@@ -286,6 +311,7 @@ impl Default for Ledger {
         ];
         let categories = names
             .iter()
+            .chain(&V4_CATEGORIES)
             .enumerate()
             .map(|(i, name)| Category {
                 id: i as u64 + 1,
@@ -295,7 +321,7 @@ impl Default for Ledger {
             .collect();
         Self {
             version: FORMAT,
-            next_id: names.len() as u64 + 1,
+            next_id: (names.len() + V4_CATEGORIES.len()) as u64 + 1,
             salary_month: None,
             last_salary_month: None,
             categories,
@@ -690,6 +716,7 @@ fn load_db(db: &Connection) -> rusqlite::Result<Ledger> {
             };
             let palette = match r.get::<_, String>(8)?.as_str() {
                 "jade" => Palette::Jade, "oceano" => Palette::Oceano, "iris" => Palette::Iris,
+                "retro" => Palette::Retro,
                 _ => return Err(rusqlite::Error::InvalidQuery),
             };
             Ok(Ledger {
@@ -776,6 +803,7 @@ fn persist(
         Palette::Jade => "jade",
         Palette::Oceano => "oceano",
         Palette::Iris => "iris",
+        Palette::Retro => "retro",
     };
     tx.execute(
         "INSERT OR REPLACE INTO preferences(singleton,next_id,salary_month,last_salary_month,income,pay_day,reserve,theme,tutorial_done,palette) VALUES(1,?,?,?,?,?,?,?,?,?)",
@@ -895,7 +923,7 @@ impl Store {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(db_error)?;
         let ledger = match version {
-            0..=2 => {
+            0..=3 => {
                 let tx = db.transaction().map_err(db_error)?;
                 if version == 0 {
                     tx.execute_batch(SCHEMA_V1).map_err(db_error)?;
@@ -903,16 +931,48 @@ impl Store {
                 if version < 2 {
                     tx.execute_batch(MIGRATE_V2).map_err(db_error)?;
                 }
-                tx.execute_batch(MIGRATE_V3).map_err(db_error)?;
-                if version == 0 {
-                    persist(&tx, None, &Ledger::default(), false).map_err(db_error)?;
+                if version < 3 {
+                    tx.execute_batch(MIGRATE_V3).map_err(db_error)?;
                 }
-                let ledger = load_db(&tx).map_err(db_error)?;
-                ledger.validate()?;
+                let ledger = if version == 0 {
+                    let ledger = Ledger::default();
+                    ledger.validate()?;
+                    persist(&tx, None, &ledger, false).map_err(db_error)?;
+                    ledger
+                } else {
+                    let mut ledger = load_db(&tx).map_err(db_error)?;
+                    ledger.validate()?;
+                    let previous = ledger.stage();
+                    for name in V4_CATEGORIES {
+                        if ledger.next_id == i64::MAX as u64 {
+                            break;
+                        }
+                        let key = name.to_lowercase();
+                        if ledger
+                            .categories
+                            .iter()
+                            .any(|c| c.name.trim().to_lowercase() == key)
+                        {
+                            continue;
+                        }
+                        let id = ledger.id()?;
+                        ledger.categories.push(Category {
+                            id,
+                            name: name.into(),
+                            icon: None,
+                        });
+                    }
+                    let changes = ledger.stage();
+                    changes.validate()?;
+                    persist(&tx, Some(&previous), &changes, true).map_err(db_error)?;
+                    ledger
+                };
+                tx.execute_batch("PRAGMA user_version=4")
+                    .map_err(db_error)?;
                 tx.commit().map_err(db_error)?;
                 ledger
             }
-            3 => {
+            4 => {
                 let ledger = load_db(&db).map_err(db_error)?;
                 ledger.validate()?;
                 ledger
@@ -1425,6 +1485,55 @@ mod tests {
     }
 
     #[test]
+    fn v3_adds_missing_categories_once_and_preserves_explicit_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join(DATA)).unwrap();
+        db.execute_batch(SCHEMA_V1).unwrap();
+        db.execute_batch(MIGRATE_V2).unwrap();
+        db.execute_batch(MIGRATE_V3).unwrap();
+        db.execute_batch(
+            "INSERT INTO preferences VALUES(1,10,NULL,NULL,0,1,500,'dark',1,'iris');
+             INSERT INTO categories VALUES(7,'PET','basket');
+             INSERT INTO entries VALUES(8,'Ração',1200,'2024-03-01',7);",
+        )
+        .unwrap();
+        let legacy = dir.path().join("old.json");
+        let old = load_db(&db).unwrap();
+        write_backup(dir.path(), &legacy, &old).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER block_migration BEFORE INSERT ON categories WHEN NEW.id=11
+             BEGIN SELECT RAISE(ABORT, 'test'); END;",
+        )
+        .unwrap();
+        drop(db);
+
+        assert!(Store::open_in(dir.path(), today()).is_err());
+        let db = Connection::open(dir.path().join(DATA)).unwrap();
+        let unchanged = load_db(&db).unwrap();
+        assert_eq!(unchanged.next_id, old.next_id);
+        assert_eq!(unchanged.categories, old.categories);
+        db.execute_batch("DROP TRIGGER block_migration").unwrap();
+        drop(db);
+
+        let mut store = Store::open_in(dir.path(), today()).unwrap();
+        assert_eq!(store.data().settings.palette, Palette::Iris);
+        assert_eq!(store.data().categories.len(), 6);
+        assert_eq!(store.data().categories[0], old.categories[0]);
+        assert_eq!(store.category_usage(7), (1, 0));
+        assert_eq!(store.data().categories[1].name, "Presentes");
+        store.remove_category(10, None).unwrap();
+        drop(store);
+
+        let mut store = Store::open_in(dir.path(), today()).unwrap();
+        assert_eq!(store.data().categories.len(), 5);
+        store.import_backup(&legacy).unwrap();
+        drop(store);
+        let store = Store::open_in(dir.path(), today()).unwrap();
+        assert_eq!(store.data().categories, old.categories);
+        assert_eq!(store.data().next_id, old.next_id);
+    }
+
+    #[test]
     fn palette_migrates_from_v2_and_survives_reopening_and_backups() {
         let dir = tempfile::tempdir().unwrap();
         let db = Connection::open(dir.path().join(DATA)).unwrap();
@@ -1446,7 +1555,7 @@ mod tests {
         let legacy = dir.path().join("legacy.json");
         fs::write(&legacy, serde_json::to_vec(&old).unwrap()).unwrap();
 
-        for palette in [Palette::Oceano, Palette::Iris] {
+        for palette in [Palette::Oceano, Palette::Iris, Palette::Retro] {
             let mut settings = store.data().settings.clone();
             settings.palette = palette;
             store.set_settings(settings).unwrap();
@@ -1510,11 +1619,12 @@ mod tests {
         let legacy = store.export_backup().unwrap();
         assert!(!fs::read_to_string(&legacy).unwrap().contains("\"icon\""));
         store.edit_category(7, "Feira", Some("basket")).unwrap();
-        store.create_category("Internet", Some("wifi")).unwrap();
+        store.create_category("Telefone", Some("wifi")).unwrap();
         let categories = store.data().categories.clone();
         assert_eq!(categories[0].icon.as_deref(), Some("basket"));
-        assert_eq!(categories[1].icon.as_deref(), Some("wifi"));
+        assert_eq!(categories.last().unwrap().icon.as_deref(), Some("wifi"));
         assert_eq!(categories[1].id, 10);
+        assert_eq!(categories.last().unwrap().id, 16);
         assert!(store.edit_category(7, "Outro", Some("invalid")).is_err());
         assert!(store.create_category("Outro", Some("")).is_err());
         assert_eq!(store.data().categories, categories);

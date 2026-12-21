@@ -103,7 +103,7 @@ impl Pocket {
             .unwrap_or(0);
         self.chosen_icon = match kind {
             Form::Rename(id) => self.selected_symbol(Some(id)),
-            Form::Category => Some("custom"),
+
             _ => None,
         };
         self.destination = None;
@@ -111,6 +111,17 @@ impl Pocket {
             .into_iter()
             .map(|v| cx.new(|cx| InputState::new(w, cx).default_value(v)))
             .collect();
+        if matches!(kind, Form::Category | Form::Rename(_)) {
+            cx.subscribe(
+                &self.fields[0],
+                |_, _, event: &gpui_component::input::InputEvent, cx| {
+                    if matches!(event, gpui_component::input::InputEvent::Change) {
+                        cx.notify()
+                    }
+                },
+            )
+            .detach();
+        }
         self.form = Some(kind);
         w.focus(&self.overlay);
         if let Some(input) = self.fields.first() {
@@ -266,15 +277,34 @@ impl Pocket {
             .gap_4()
             .child(self.field(0, "Nome", c))
             .child(label("Ícone", 14., c.ink).font_weight(FontWeight::SEMIBOLD));
-        let displayed = self.chosen_icon.unwrap_or_else(|| match kind {
-            Form::Rename(id) => self.category_icon(Some(*id)),
-            _ => "custom",
-        });
-        let mut choices = col().gap_2();
+        let suggested = Self::automatic_icon(&self.fields[0].read(cx).value());
+        let mut choices = col().gap_2().child(
+            button(
+                "auto-icon",
+                "Automático pelo nome",
+                self.chosen_icon.is_none(),
+                c,
+                cx,
+                |s, _, cx| {
+                    s.chosen_icon = None;
+                    cx.notify()
+                },
+            )
+            .gap_2()
+            .child(icon(
+                suggested,
+                20.,
+                if self.chosen_icon.is_none() {
+                    c.card
+                } else {
+                    c.ink
+                },
+            )),
+        );
         for chunk in finance::CATEGORY_ICONS.chunks(6) {
             let mut line = row().gap_2();
             for &symbol in chunk {
-                let active = symbol == displayed;
+                let active = Some(symbol) == self.chosen_icon;
                 let id = SharedString::from(format!("icon-{symbol}"));
                 let choice = button(id, "", active, c, cx, move |s, _, cx| {
                     s.chosen_icon = Some(symbol);
@@ -287,6 +317,9 @@ impl Pocket {
                     21.,
                     if active { c.card } else { c.ink },
                 )));
+            }
+            for _ in chunk.len()..6 {
+                line = line.child(div().flex_1());
             }
             choices = choices.child(line);
         }
@@ -379,7 +412,7 @@ impl Pocket {
                             })
                             .w(px(36.))
                             .px_0()
-                            .border_0()
+                            .border_color(rgba(0))
                             .child(icon("close", 18., c.accent)),
                         )
                     },
@@ -451,7 +484,7 @@ impl Pocket {
                 button("today", "", false, c, cx, |s, _, cx| {
                     s.select_month(s.clock, cx)
                 })
-                .border_0()
+                .border_color(rgba(0))
                 .text_color(rgb(c.accent))
                 .gap_2()
                 .child(icon("calendar", 17., c.accent))
@@ -554,7 +587,7 @@ impl Pocket {
                                 cx.notify()
                             })
                             .gap_2()
-                            .border_0()
+                            .border_color(rgba(0))
                             .px_2()
                             .text_color(rgb(c.negative))
                             .child(icon("trash", 16., c.negative))

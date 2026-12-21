@@ -97,7 +97,7 @@ impl Pocket {
             let color = if i != 0 {
                 c.ink
             } else if j == 0 {
-                Colors::new(c.card == Colors::new(true).card).accent
+                Colors::new(c.dark).accent
             } else {
                 c.negative
             };
@@ -156,7 +156,7 @@ impl Pocket {
                     s.lesson = n;
                     cx.notify()
                 })
-                .border_0()
+                .border_color(rgba(0))
                 .justify_start()
                 .gap_3()
                 .px_3()
