@@ -6,12 +6,14 @@ mod editor;
 mod finance;
 mod pages;
 mod period;
+mod tutorial;
 use chrono::{Datelike, NaiveDate};
 use design::*;
-use finance::{Store, Summary, Theme, today};
+use finance::{Palette, Store, Summary, Theme, today};
 use gpui::{prelude::*, *};
 use gpui_component::{Root, input::InputState};
 use std::path::PathBuf;
+const PAGE_SIZE: usize = 10;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/NicolasYK/open-pocket/releases/latest";
 const MONTHS: [&str; 12] = [
@@ -38,12 +40,13 @@ enum Page {
     Calendar,
     Tutorial,
     Settings,
-    About,
+    Income,
     Notes,
 }
 impl Page {
     const ALL: [Self; 10] = [
         Self::Home,
+        Self::Income,
         Self::Expenses,
         Self::Categories,
         Self::Plans,
@@ -51,7 +54,6 @@ impl Page {
         Self::Calendar,
         Self::Settings,
         Self::Tutorial,
-        Self::About,
         Self::Notes,
     ];
     fn title(self) -> &'static str {
@@ -64,7 +66,7 @@ impl Page {
             Self::Calendar => "Calendário",
             Self::Tutorial => "Tutorial",
             Self::Settings => "Configurações",
-            Self::About => "Sobre",
+            Self::Income => "Receitas",
             Self::Notes => "Notas de atualização",
         }
     }
@@ -78,7 +80,7 @@ impl Page {
             Self::Calendar => "calendar-page",
             Self::Tutorial => "guide",
             Self::Settings => "settings",
-            Self::About => "about",
+            Self::Income => "income",
             Self::Notes => "notes",
         }
     }
@@ -89,6 +91,7 @@ enum Form {
     Income,
     Category,
     Rename(u64),
+    RemoveCategory(u64, usize, usize),
     Plan,
     ConfirmPlan(finance::PlanPreview),
     Calendar(i32),
@@ -105,6 +108,7 @@ struct Pocket {
     reports: finance::Reports,
     report_year: i32,
     annual: bool,
+    report_point: Option<NaiveDate>,
     receipts: bool,
     prefs: Vec<Entity<InputState>>,
     last_day: bool,
@@ -114,8 +118,13 @@ struct Pocket {
     form: Option<Form>,
     fields: Vec<Entity<InputState>>,
     category: u64,
+    chosen_icon: Option<&'static str>,
+    destination: Option<u64>,
+    lesson: usize,
     installments: bool,
-    theme: Theme,
+    chart_end: NaiveDate,
+    paused: bool,
+    pulse_pending: std::rc::Rc<std::cell::Cell<bool>>,
     notice: String,
     error: String,
     grouped: bool,
@@ -141,7 +150,7 @@ impl Pocket {
             .first()
             .map(|c| c.id)
             .unwrap_or_default();
-        let theme = store.data().settings.theme.clone();
+
         let sum = store.summary(date);
         cx.spawn(async move |weak, cx| {
             loop {
@@ -152,11 +161,8 @@ impl Pocket {
                     .update(cx, |this, cx| {
                         let now = today();
                         if now != this.clock {
-                            this.date = if this.date == this.clock {
-                                now
-                            } else {
-                                finance::month_end(this.date, now)
-                            };
+                            (this.date, this.chart_end) =
+                                period::chart_dates(this.date, this.chart_end, this.clock, now);
                             this.clock = now;
                             if let Err(e) = this.store.refresh(now) {
                                 this.notice = e;
@@ -176,7 +182,7 @@ impl Pocket {
         cx.subscribe(
             &search,
             |s, _, _: &gpui_component::input::InputEvent, cx| {
-                s.shown = 50;
+                s.shown = PAGE_SIZE;
                 cx.notify()
             },
         )
@@ -194,6 +200,7 @@ impl Pocket {
             reports: store.reports(date),
             report_year: date.year(),
             annual: false,
+            report_point: None,
             receipts: false,
             store,
             sum,
@@ -202,12 +209,17 @@ impl Pocket {
             form: first.then_some(Form::Tutorial(0)),
             fields: vec![],
             category,
+            chosen_icon: None,
+            destination: None,
+            lesson: 0,
             installments: false,
-            theme,
+            chart_end: date,
+            paused: false,
+            pulse_pending: Default::default(),
             notice: String::new(),
             error: String::new(),
             grouped: false,
-            shown: 50,
+            shown: PAGE_SIZE,
             backups: vec![],
             show_license: false,
             checking: false,
@@ -224,10 +236,11 @@ impl Pocket {
         if matches!(page, Page::Reports | Page::Calendar) {
             self.report_year = self.date.year();
         }
+        self.report_point = None;
         self.page = page;
         self.notice.clear();
         self.form = None;
-        self.shown = 50;
+        self.shown = if page == Page::Reports { 50 } else { PAGE_SIZE };
         if page == Page::Settings {
             self.reload_backups();
         }
@@ -248,12 +261,14 @@ impl Pocket {
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
             ),
         })
+        .tinted(self.store.data().settings.palette)
     }
     fn sidebar(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let nav = |page: Page, cx: &mut Context<Self>| {
             let active = self.page == page;
             row()
                 .id(page.icon())
+                .tab_index(0)
                 .tab_stop(self.form.is_none())
                 .h(px(40.))
                 .rounded(px(8.))
@@ -266,7 +281,9 @@ impl Pocket {
                         .font_weight(FontWeight::SEMIBOLD)
                 })
                 .hover(|s| s.bg(rgb(c.wash)))
-                .focus(|s| s.border_1().border_color(rgb(c.accent)))
+                .border_1()
+                .border_color(rgba(0))
+                .focus(|s| s.border_color(rgb(c.ink)))
                 .child(icon(
                     match page {
                         Page::Calendar => "calendar",
@@ -311,9 +328,9 @@ impl Pocket {
                     .child(brand(34.))
                     .child(label("Open Pocket", 19., c.ink).font_weight(FontWeight::BOLD)),
             )
-            .children(Page::ALL[..6].iter().map(|p| nav(*p, cx)))
+            .children(Page::ALL[..7].iter().map(|p| nav(*p, cx)))
             .child(div().flex_1())
-            .children(Page::ALL[6..].iter().map(|p| nav(*p, cx)))
+            .children(Page::ALL[7..].iter().map(|p| nav(*p, cx)))
     }
     fn render_main(&self, c: Colors, w: &Window, cx: &mut Context<Self>) -> Div {
         let mut header = row()
@@ -321,7 +338,18 @@ impl Pocket {
             .w_full()
             .flex_wrap()
             .gap_3()
-            .child(label(self.page.title(), 30., c.ink).font_weight(FontWeight::BOLD))
+            .child(
+                label(
+                    self.page.title(),
+                    if w.viewport_size().width < px(880.) {
+                        25.
+                    } else {
+                        30.
+                    },
+                    c.ink,
+                )
+                .font_weight(FontWeight::BOLD),
+            )
             .child(div().flex_1());
         if matches!(self.page, Page::Home | Page::Expenses | Page::Categories) {
             header = header.child(self.period_picker(c, cx));
@@ -329,21 +357,51 @@ impl Pocket {
         if self.page == Page::Calendar || (self.page == Page::Reports && !self.annual) {
             header = header.child(self.year_picker(c, cx));
         }
+        if self.page == Page::Tutorial {
+            header = header.child(
+                button(
+                    "leave-guide",
+                    "Sair do tutorial",
+                    false,
+                    c,
+                    cx,
+                    |s, _, cx| s.go(Page::Home, cx),
+                )
+                .border_color(rgba(0))
+                .text_color(rgb(c.accent))
+                .bg(rgb(c.bg)),
+            );
+        }
+        if self.page == Page::Home {
+            header = header.child(
+                button("add-income", "", false, c, cx, |s, w, cx| {
+                    s.edit(Form::Income, w, cx)
+                })
+                .h(px(44.))
+                .gap_2()
+                .child(icon("plus", 17., c.accent))
+                .child("Nova receita"),
+            );
+        }
         let action = match self.page {
-            Page::Home | Page::Expenses | Page::Reports | Page::Calendar | Page::Tutorial => {
-                Some(("+   Nova despesa", Form::Expense))
+            Page::Income => Some(("Nova receita", Form::Income)),
+            Page::Home | Page::Expenses | Page::Reports | Page::Calendar => {
+                Some(("Nova despesa", Form::Expense))
             }
-            Page::Categories => Some(("+   Nova categoria", Form::Category)),
-            Page::Plans => Some(("+   Novo compromisso", Form::Plan)),
+            Page::Categories => Some(("Nova categoria", Form::Category)),
+            Page::Plans => Some(("Novo compromisso", Form::Plan)),
             _ => None,
         };
         if let Some((title, kind)) = action {
             header = header.child(
-                button("create", title, true, c, cx, move |s, w, cx| {
+                button("create", "", true, c, cx, move |s, w, cx| {
                     s.edit(kind.clone(), w, cx)
                 })
                 .h(px(44.))
-                .min_w(px(152.)),
+                .gap_2()
+                .child(icon("plus", 17., c.card))
+                .child(title)
+                .min_w(px(148.)),
             );
         }
         let mut body = col().p(px(32.)).gap(px(24.)).child(header);
@@ -361,13 +419,13 @@ impl Pocket {
         body.child(match self.page {
             Page::Home => self.home(c, w, cx),
             Page::Expenses => self.expenses(c, cx),
-            Page::Categories => self.categories(c, cx),
+            Page::Categories => self.categories(c, w, cx),
             Page::Calendar => self.calendar_page(c, cx),
-            Page::Tutorial => self.guide(c, cx),
+            Page::Tutorial => self.guide(c, w, cx),
             Page::Plans => self.plans(c, cx),
             Page::Reports => self.report_list(c, cx),
-            Page::Settings => self.settings(c, cx),
-            Page::About => self.about(c, cx),
+            Page::Settings => self.settings(c, w, cx),
+            Page::Income => self.income_page(c, w, cx),
             Page::Notes => self.notes(c),
         })
     }

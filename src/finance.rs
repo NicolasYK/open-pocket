@@ -9,6 +9,25 @@ use tempfile::NamedTempFile;
 
 type Result<T> = std::result::Result<T, String>;
 const DATA: &str = "open-pocket.sqlite3";
+pub const CATEGORY_ICONS: [&str; 17] = [
+    "meal",
+    "basket",
+    "leisure",
+    "house",
+    "health",
+    "transit",
+    "other",
+    "wifi",
+    "coffee",
+    "bank",
+    "repeat",
+    "custom",
+    "pet",
+    "gift",
+    "service",
+    "education",
+    "care",
+];
 const FORMAT: u16 = 1;
 const LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -81,6 +100,15 @@ pub enum Theme {
     System,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Palette {
+    #[default]
+    Jade,
+    Oceano,
+    Iris,
+    Retro,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     pub income: i64,
@@ -88,6 +116,8 @@ pub struct Settings {
     pub pay_day: u8,
     pub reserve: i64,
     pub theme: Theme,
+    #[serde(default)]
+    pub palette: Palette,
 }
 
 impl Default for Settings {
@@ -97,6 +127,7 @@ impl Default for Settings {
             pay_day: 1,
             reserve: 0,
             theme: Theme::System,
+            palette: Palette::default(),
         }
     }
 }
@@ -105,6 +136,8 @@ impl Default for Settings {
 pub struct Category {
     pub id: u64,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -257,6 +290,15 @@ fn valid_date(date: NaiveDate) -> bool {
     (1..=9999).contains(&date.year())
 }
 
+const V4_CATEGORIES: [&str; 6] = [
+    "Pet",
+    "Presentes",
+    "Serviços",
+    "Educação",
+    "Cuidados pessoais",
+    "Internet",
+];
+
 impl Default for Ledger {
     fn default() -> Self {
         let names = [
@@ -269,15 +311,17 @@ impl Default for Ledger {
         ];
         let categories = names
             .iter()
+            .chain(&V4_CATEGORIES)
             .enumerate()
             .map(|(i, name)| Category {
                 id: i as u64 + 1,
                 name: (*name).into(),
+                icon: None,
             })
             .collect();
         Self {
             version: FORMAT,
-            next_id: names.len() as u64 + 1,
+            next_id: (names.len() + V4_CATEGORIES.len()) as u64 + 1,
             salary_month: None,
             last_salary_month: None,
             categories,
@@ -393,6 +437,9 @@ impl Ledger {
         {
             return Err("Confira a renda, a reserva e o dia de recebimento.".into());
         }
+        if self.categories.is_empty() {
+            return Err("Mantenha pelo menos uma categoria.".into());
+        }
         let mut ids = HashSet::new();
         for id in self
             .categories
@@ -408,6 +455,12 @@ impl Ledger {
         let categories: HashSet<_> = self.categories.iter().map(|c| c.id).collect();
         let mut names = HashSet::new();
         for c in &self.categories {
+            if c.icon
+                .as_deref()
+                .is_some_and(|icon| !CATEGORY_ICONS.contains(&icon))
+            {
+                return Err("Escolha um ícone de categoria válido.".into());
+            }
             if !names.insert(label(&c.name)?.to_lowercase()) {
                 return Err("Já existe uma categoria com esse nome.".into());
             }
@@ -617,7 +670,7 @@ pub struct Store {
     _lock: File,
 }
 
-const SCHEMA: &str = "
+const SCHEMA_V1: &str = "
     CREATE TABLE preferences (
         singleton INTEGER PRIMARY KEY CHECK(singleton = 1), next_id INTEGER NOT NULL,
         salary_month TEXT, last_salary_month TEXT, income INTEGER NOT NULL,
@@ -637,13 +690,23 @@ const SCHEMA: &str = "
     PRAGMA user_version=1;
 ";
 
+const MIGRATE_V2: &str = "
+    ALTER TABLE categories ADD COLUMN icon TEXT;
+    PRAGMA user_version=2;
+";
+
+const MIGRATE_V3: &str = "
+    ALTER TABLE preferences ADD COLUMN palette TEXT NOT NULL DEFAULT 'jade';
+    PRAGMA user_version=3;
+";
+
 fn db_error(e: rusqlite::Error) -> String {
     format!("Não foi possível acessar o banco de dados local: {e}")
 }
 
 fn load_db(db: &Connection) -> rusqlite::Result<Ledger> {
     let mut ledger = db.query_row(
-        "SELECT next_id,salary_month,last_salary_month,income,pay_day,reserve,theme,tutorial_done FROM preferences WHERE singleton=1",
+        "SELECT next_id,salary_month,last_salary_month,income,pay_day,reserve,theme,tutorial_done,palette FROM preferences WHERE singleton=1",
         [],
         |r| {
             let theme_name: String = r.get(6)?;
@@ -651,19 +714,25 @@ fn load_db(db: &Connection) -> rusqlite::Result<Ledger> {
                 "light" => Theme::Light, "dark" => Theme::Dark, "system" => Theme::System,
                 _ => return Err(rusqlite::Error::InvalidQuery),
             };
+            let palette = match r.get::<_, String>(8)?.as_str() {
+                "jade" => Palette::Jade, "oceano" => Palette::Oceano, "iris" => Palette::Iris,
+                "retro" => Palette::Retro,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            };
             Ok(Ledger {
                 version: FORMAT, next_id: r.get::<_,i64>(0)? as u64, salary_month: r.get(1)?, last_salary_month: r.get(2)?,
-                settings: Settings { income: r.get(3)?, pay_day: r.get(4)?, reserve: r.get(5)?, theme },
+                settings: Settings { income: r.get(3)?, pay_day: r.get(4)?, reserve: r.get(5)?, theme, palette },
                 tutorial_done: r.get(7)?, categories: Vec::new(), entries: Vec::new(), plans: Vec::new(),
             })
         },
     )?;
     ledger.categories = db
-        .prepare("SELECT id,name FROM categories ORDER BY id")?
+        .prepare("SELECT id,name,icon FROM categories ORDER BY id")?
         .query_map([], |r| {
             Ok(Category {
                 id: r.get::<_, i64>(0)? as u64,
                 name: r.get(1)?,
+                icon: r.get(2)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -730,19 +799,29 @@ fn persist(
         Theme::Dark => "dark",
         Theme::System => "system",
     };
+    let palette = match settings.palette {
+        Palette::Jade => "jade",
+        Palette::Oceano => "oceano",
+        Palette::Iris => "iris",
+        Palette::Retro => "retro",
+    };
     tx.execute(
-        "INSERT OR REPLACE INTO preferences(singleton,next_id,salary_month,last_salary_month,income,pay_day,reserve,theme,tutorial_done) VALUES(1,?,?,?,?,?,?,?,?)",
-        params![new.next_id as i64, new.salary_month, new.last_salary_month, settings.income, settings.pay_day, settings.reserve, theme, new.tutorial_done],
+        "INSERT OR REPLACE INTO preferences(singleton,next_id,salary_month,last_salary_month,income,pay_day,reserve,theme,tutorial_done,palette) VALUES(1,?,?,?,?,?,?,?,?,?)",
+        params![new.next_id as i64, new.salary_month, new.last_salary_month, settings.income, settings.pay_day, settings.reserve, theme, new.tutorial_done, palette],
     )?;
     let mut categories =
-        tx.prepare_cached("INSERT OR REPLACE INTO categories(id,name) VALUES(?,?)")?;
+        tx.prepare_cached("INSERT OR REPLACE INTO categories(id,name,icon) VALUES(?,?,?)")?;
     sync_rows(
         tx,
         old.map(|l| l.categories.as_slice()).unwrap_or_default(),
         &new.categories,
         |c| c.id,
         "DELETE FROM categories WHERE id=?",
-        |c| categories.execute(params![c.id as i64, c.name]).map(|_| ()),
+        |c| {
+            categories
+                .execute(params![c.id as i64, c.name, c.icon])
+                .map(|_| ())
+        },
     )?;
     let mut entries = tx.prepare_cached(
         "INSERT OR REPLACE INTO entries(id,name,amount,date,category) VALUES(?,?,?,?,?)",
@@ -844,22 +923,66 @@ impl Store {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(db_error)?;
         let ledger = match version {
-            0 => {
+            0..=3 => {
                 let tx = db.transaction().map_err(db_error)?;
-                tx.execute_batch(SCHEMA).map_err(db_error)?;
-                let ledger = Ledger::default();
-                persist(&tx, None, &ledger, false).map_err(db_error)?;
+                if version == 0 {
+                    tx.execute_batch(SCHEMA_V1).map_err(db_error)?;
+                }
+                if version < 2 {
+                    tx.execute_batch(MIGRATE_V2).map_err(db_error)?;
+                }
+                if version < 3 {
+                    tx.execute_batch(MIGRATE_V3).map_err(db_error)?;
+                }
+                let ledger = if version == 0 {
+                    let ledger = Ledger::default();
+                    ledger.validate()?;
+                    persist(&tx, None, &ledger, false).map_err(db_error)?;
+                    ledger
+                } else {
+                    let mut ledger = load_db(&tx).map_err(db_error)?;
+                    ledger.validate()?;
+                    let previous = ledger.stage();
+                    for name in V4_CATEGORIES {
+                        if ledger.next_id == i64::MAX as u64 {
+                            break;
+                        }
+                        let key = name.to_lowercase();
+                        if ledger
+                            .categories
+                            .iter()
+                            .any(|c| c.name.trim().to_lowercase() == key)
+                        {
+                            continue;
+                        }
+                        let id = ledger.id()?;
+                        ledger.categories.push(Category {
+                            id,
+                            name: name.into(),
+                            icon: None,
+                        });
+                    }
+                    let changes = ledger.stage();
+                    changes.validate()?;
+                    persist(&tx, Some(&previous), &changes, true).map_err(db_error)?;
+                    ledger
+                };
+                tx.execute_batch("PRAGMA user_version=4")
+                    .map_err(db_error)?;
                 tx.commit().map_err(db_error)?;
                 ledger
             }
-            FORMAT => load_db(&db).map_err(db_error)?,
+            4 => {
+                let ledger = load_db(&db).map_err(db_error)?;
+                ledger.validate()?;
+                ledger
+            }
             _ => {
                 return Err(
                     "O banco foi criado por outra versão. Verifique as atualizações.".into(),
                 );
             }
         };
-        ledger.validate()?;
         let history = HistoryIndex::build(&ledger.entries);
         let mut store = Self {
             dir: dir.to_owned(),
@@ -879,6 +1002,25 @@ impl Store {
 
     pub fn summary(&self, date: NaiveDate) -> Summary {
         self.history.summary(&self.ledger, date)
+    }
+
+    pub fn incomes(&self, as_of: NaiveDate, limit: usize) -> Vec<Entry> {
+        self.history
+            .incomes
+            .range(..=(as_of, u64::MAX))
+            .rev()
+            .take(limit)
+            .map(|(_, i)| self.ledger.entries[*i].clone())
+            .collect()
+    }
+
+    pub fn month_incomes(&self, as_of: NaiveDate) -> Vec<&Entry> {
+        self.history
+            .incomes
+            .range((month_start(as_of), 0)..=(as_of, u64::MAX))
+            .rev()
+            .map(|(_, i)| &self.ledger.entries[*i])
+            .collect()
     }
 
     pub fn reports(&self, today: NaiveDate) -> Reports {
@@ -958,16 +1100,20 @@ impl Store {
         Ok(())
     }
 
-    pub fn add_category(&mut self, name: &str) -> Result<()> {
+    pub fn create_category(&mut self, name: &str, icon: Option<&str>) -> Result<()> {
         let name = label(name)?;
         self.change(|l| {
             let id = l.id()?;
-            l.categories.push(Category { id, name });
+            l.categories.push(Category {
+                id,
+                name,
+                icon: icon.map(str::to_owned),
+            });
             Ok(())
         })
     }
 
-    pub fn rename_category(&mut self, id: u64, name: &str) -> Result<()> {
+    pub fn edit_category(&mut self, id: u64, name: &str, icon: Option<&str>) -> Result<()> {
         let name = label(name)?;
         self.change(|ledger| {
             let category = ledger
@@ -976,8 +1122,65 @@ impl Store {
                 .find(|category| category.id == id)
                 .ok_or("Categoria não encontrada.")?;
             category.name = name;
+            category.icon = icon.map(str::to_owned);
             Ok(())
         })
+    }
+
+    pub fn category_usage(&self, id: u64) -> (usize, usize) {
+        let entries = self
+            .ledger
+            .entries
+            .iter()
+            .filter(|e| e.category == Some(id));
+        let plans = self.ledger.plans.iter().filter(|p| p.category == id);
+        (entries.count(), plans.count())
+    }
+
+    pub fn remove_category(&mut self, id: u64, destination: Option<u64>) -> Result<()> {
+        let categories = &self.ledger.categories;
+        let pos = categories
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or("Categoria não encontrada.")?;
+        if categories.len() == 1 {
+            return Err("Mantenha pelo menos uma categoria.".into());
+        }
+        if let Some(target) = destination {
+            if target == id || !categories.iter().any(|c| c.id == target) {
+                return Err("Escolha outra categoria de destino.".into());
+            }
+        } else if self.category_usage(id) != (0, 0) {
+            return Err("Escolha uma categoria para receber as despesas e os agendamentos.".into());
+        }
+
+        let tx = self.db.transaction().map_err(db_error)?;
+        if let Some(target) = destination {
+            let ids = [target as i64, id as i64];
+            tx.execute("UPDATE entries SET category=? WHERE category=?", ids)
+                .map_err(db_error)?;
+            tx.execute("UPDATE plans SET category=? WHERE category=?", ids)
+                .map_err(db_error)?;
+        }
+        tx.execute("DELETE FROM categories WHERE id=?", [id as i64])
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+
+        // The history index tracks dates, positions and amounts, all unchanged.
+        self.ledger.categories.remove(pos);
+        if let Some(target) = destination {
+            for entry in &mut self.ledger.entries {
+                if entry.category == Some(id) {
+                    entry.category = Some(target);
+                }
+            }
+            for plan in &mut self.ledger.plans {
+                if plan.category == id {
+                    plan.category = target;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn add_expense(
@@ -1229,8 +1432,8 @@ mod tests {
         let now = today();
         let mut store = Store::open_in(dir.path(), now).unwrap();
         assert!(Store::open_in(dir.path(), now).is_err());
-        store.add_category("Pets").unwrap();
-        assert!(store.add_category("pets").is_err());
+        store.create_category("Pets", None).unwrap();
+        assert!(store.create_category("pets", None).is_err());
         let category = store.data().categories.last().unwrap().id;
         store.add_expense("Ração", 4500, now, category).unwrap();
         store.finish_tutorial().unwrap();
@@ -1282,6 +1485,248 @@ mod tests {
     }
 
     #[test]
+    fn v3_adds_missing_categories_once_and_preserves_explicit_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join(DATA)).unwrap();
+        db.execute_batch(SCHEMA_V1).unwrap();
+        db.execute_batch(MIGRATE_V2).unwrap();
+        db.execute_batch(MIGRATE_V3).unwrap();
+        db.execute_batch(
+            "INSERT INTO preferences VALUES(1,10,NULL,NULL,0,1,500,'dark',1,'iris');
+             INSERT INTO categories VALUES(7,'PET','basket');
+             INSERT INTO entries VALUES(8,'Ração',1200,'2024-03-01',7);",
+        )
+        .unwrap();
+        let legacy = dir.path().join("old.json");
+        let old = load_db(&db).unwrap();
+        write_backup(dir.path(), &legacy, &old).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER block_migration BEFORE INSERT ON categories WHEN NEW.id=11
+             BEGIN SELECT RAISE(ABORT, 'test'); END;",
+        )
+        .unwrap();
+        drop(db);
+
+        assert!(Store::open_in(dir.path(), today()).is_err());
+        let db = Connection::open(dir.path().join(DATA)).unwrap();
+        let unchanged = load_db(&db).unwrap();
+        assert_eq!(unchanged.next_id, old.next_id);
+        assert_eq!(unchanged.categories, old.categories);
+        db.execute_batch("DROP TRIGGER block_migration").unwrap();
+        drop(db);
+
+        let mut store = Store::open_in(dir.path(), today()).unwrap();
+        assert_eq!(store.data().settings.palette, Palette::Iris);
+        assert_eq!(store.data().categories.len(), 6);
+        assert_eq!(store.data().categories[0], old.categories[0]);
+        assert_eq!(store.category_usage(7), (1, 0));
+        assert_eq!(store.data().categories[1].name, "Presentes");
+        store.remove_category(10, None).unwrap();
+        drop(store);
+
+        let mut store = Store::open_in(dir.path(), today()).unwrap();
+        assert_eq!(store.data().categories.len(), 5);
+        store.import_backup(&legacy).unwrap();
+        drop(store);
+        let store = Store::open_in(dir.path(), today()).unwrap();
+        assert_eq!(store.data().categories, old.categories);
+        assert_eq!(store.data().next_id, old.next_id);
+    }
+
+    #[test]
+    fn palette_migrates_from_v2_and_survives_reopening_and_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join(DATA)).unwrap();
+        db.execute_batch(SCHEMA_V1).unwrap();
+        db.execute_batch(MIGRATE_V2).unwrap();
+        db.execute_batch(
+            "INSERT INTO preferences VALUES(1,10,NULL,NULL,0,1,500,'dark',1);
+             INSERT INTO categories VALUES(7,'Mercado','basket');
+             INSERT INTO entries VALUES(8,'Venda',1200,'2024-03-01',NULL);",
+        )
+        .unwrap();
+        drop(db);
+        let mut store = Store::open_in(dir.path(), today()).unwrap();
+        assert_eq!(store.data().settings.palette, Palette::Jade);
+        assert_eq!(store.data().settings.theme, Theme::Dark);
+        assert_eq!(store.incomes(today(), 1)[0].id, 8);
+        let mut old = serde_json::to_value(store.data()).unwrap();
+        old["settings"].as_object_mut().unwrap().remove("palette");
+        let legacy = dir.path().join("legacy.json");
+        fs::write(&legacy, serde_json::to_vec(&old).unwrap()).unwrap();
+
+        for palette in [Palette::Oceano, Palette::Iris, Palette::Retro] {
+            let mut settings = store.data().settings.clone();
+            settings.palette = palette;
+            store.set_settings(settings).unwrap();
+            drop(store);
+            store = Store::open_in(dir.path(), today()).unwrap();
+            assert_eq!(store.data().settings.palette, palette);
+            let backup = store.export_backup().unwrap();
+            store.import_backup(&legacy).unwrap();
+            assert_eq!(store.data().settings.palette, Palette::Jade);
+            store.import_backup(&backup).unwrap();
+            assert_eq!(store.data().settings.palette, palette);
+            assert_eq!(store.data().settings.reserve, 500);
+            assert_eq!(store.data().categories[0].id, 7);
+        }
+    }
+
+    #[test]
+    fn incomes_use_inclusive_cutoff_and_latest_id_first_across_months() {
+        let dir = tempfile::tempdir().unwrap();
+        let cutoff = date(2024, 1, 1);
+        let mut store = Store::open_in(dir.path(), today()).unwrap();
+        store.add_income("Venda", 100, cutoff).unwrap();
+        store.add_income("Extra", 200, date(2023, 12, 31)).unwrap();
+        store.add_income("Bônus", 300, cutoff).unwrap();
+        store.add_expense("Feira", 400, cutoff, 1).unwrap();
+        store.add_income("Outra", 500, date(2024, 1, 2)).unwrap();
+        assert!(store.incomes(cutoff, 0).is_empty());
+        assert_eq!(store.incomes(cutoff, 1)[0].amount, 300);
+        let amounts: Vec<_> = store
+            .incomes(cutoff, usize::MAX)
+            .iter()
+            .map(|e| e.amount)
+            .collect();
+        assert_eq!(amounts, [300, 100, 200]);
+        let month: Vec<_> = store
+            .month_incomes(cutoff)
+            .iter()
+            .map(|e| e.amount)
+            .collect();
+        assert_eq!(month, [300, 100]);
+        assert!(store.month_incomes(date(2024, 2, 1)).is_empty());
+    }
+
+    #[test]
+    fn category_icons_survive_migration_reopening_and_backup_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = today();
+        let db = Connection::open(dir.path().join(DATA)).unwrap();
+        db.execute_batch(SCHEMA_V1).unwrap();
+        db.execute_batch(
+            "INSERT INTO preferences VALUES(1,10,NULL,NULL,0,0,0,'system',1);
+             INSERT INTO categories VALUES(7,'Mercado');
+             INSERT INTO entries VALUES(8,'Frutas',1200,'2024-03-01',7);",
+        )
+        .unwrap();
+        drop(db);
+
+        let mut store = Store::open_in(dir.path(), now).unwrap();
+        assert_eq!(store.data().categories[0].icon, None);
+        assert_eq!(store.category_usage(7), (1, 0));
+        let legacy = store.export_backup().unwrap();
+        assert!(!fs::read_to_string(&legacy).unwrap().contains("\"icon\""));
+        store.edit_category(7, "Feira", Some("basket")).unwrap();
+        store.create_category("Telefone", Some("wifi")).unwrap();
+        let categories = store.data().categories.clone();
+        assert_eq!(categories[0].icon.as_deref(), Some("basket"));
+        assert_eq!(categories.last().unwrap().icon.as_deref(), Some("wifi"));
+        assert_eq!(categories[1].id, 10);
+        assert_eq!(categories.last().unwrap().id, 16);
+        assert!(store.edit_category(7, "Outro", Some("invalid")).is_err());
+        assert!(store.create_category("Outro", Some("")).is_err());
+        assert_eq!(store.data().categories, categories);
+        let updated = store.export_backup().unwrap();
+        drop(store);
+
+        let mut store = Store::open_in(dir.path(), now).unwrap();
+        assert_eq!(store.data().categories, categories);
+        store.import_backup(&legacy).unwrap();
+        assert_eq!(store.data().categories[0].icon, None);
+        assert_eq!(store.data().categories[0].name, "Mercado");
+        store.import_backup(&updated).unwrap();
+        assert_eq!(store.data().categories, categories);
+        assert_eq!(store.data().entries[0].id, 8);
+        assert_eq!(store.data().entries[0].category, Some(7));
+        let mut invalid = store.data().clone();
+        invalid.categories[0].icon = Some("invalid".into());
+        let path = dir.path().join("invalid.json");
+        write_backup(dir.path(), &path, &invalid).unwrap();
+        assert!(store.import_backup(&path).is_err());
+        assert_eq!(store.data().categories, categories);
+    }
+
+    #[test]
+    fn category_transfer_preserves_history_schedules_and_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = today();
+        let next = now + Months::new(1);
+        let mut store = Store::open_in(dir.path(), now).unwrap();
+        store.add_income("Venda", 100, now).unwrap();
+        store.add_expense("Aluguel", 500, now, 1).unwrap();
+        store.add_expense("Feira", 300, now, 2).unwrap();
+        let plan = store.preview_plan("Internet", 200, 1, next, None).unwrap();
+        store.add_plan(plan).unwrap();
+        let before = store.export_backup().unwrap();
+        let mut entries = store.data().entries.clone();
+        let mut plans = store.data().plans.clone();
+        entries[1].category = Some(2);
+        plans[0].category = 2;
+
+        assert_eq!(store.category_usage(1), (1, 1));
+        for target in [None, Some(1), Some(0)] {
+            assert!(store.remove_category(1, target).is_err());
+        }
+        store.remove_category(1, Some(2)).unwrap();
+        assert_eq!(store.category_usage(2), (2, 1));
+        assert_eq!(store.summary(now).categories[0].1, 800);
+        assert_eq!(store.summary(now).balance, -700);
+        let after = store.export_backup().unwrap();
+        drop(store);
+
+        let mut store = Store::open_in(dir.path(), now).unwrap();
+        assert_eq!(store.data().entries, entries);
+        assert_eq!(store.data().plans, plans);
+        assert!(store.remove_category(1, None).is_err());
+        store.import_backup(&before).unwrap();
+        assert_eq!(store.category_usage(1), (1, 1));
+        store.import_backup(&after).unwrap();
+        assert_eq!(store.data().entries, entries);
+        assert_eq!(store.data().plans, plans);
+        store.refresh(next).unwrap();
+        assert_eq!(store.category_usage(2), (3, 1));
+    }
+
+    #[test]
+    fn failed_category_removal_rolls_back_both_transfers() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = today();
+        let mut store = Store::open_in(dir.path(), now).unwrap();
+        let plan = store.preview_plan("Internet", 200, 1, now, None).unwrap();
+        store.add_plan(plan).unwrap();
+        store
+            .db
+            .execute_batch(
+                "CREATE TEMP TRIGGER prevent_delete BEFORE DELETE ON categories
+                 BEGIN SELECT RAISE(ABORT, 'test'); END;",
+            )
+            .unwrap();
+        assert!(store.remove_category(1, Some(2)).is_err());
+        assert_eq!(store.category_usage(1), (1, 1));
+        drop(store);
+        let store = Store::open_in(dir.path(), now).unwrap();
+        assert_eq!(store.category_usage(1), (1, 1));
+    }
+
+    #[test]
+    fn empty_categories_can_be_removed_but_one_must_remain() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open_in(dir.path(), today()).unwrap();
+        for category in store.data().categories.clone().into_iter().skip(1) {
+            store.remove_category(category.id, None).unwrap();
+        }
+        assert!(store.remove_category(1, None).is_err());
+        let mut invalid = store.data().clone();
+        invalid.categories.clear();
+        let path = dir.path().join("invalid.json");
+        write_backup(dir.path(), &path, &invalid).unwrap();
+        assert!(store.import_backup(&path).is_err());
+        assert_eq!(store.data().categories.len(), 1);
+    }
+
+    #[test]
     fn category_rename_preserves_links_and_rejects_collisions_after_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let now = today();
@@ -1291,10 +1736,10 @@ mod tests {
             .preview_plan("Assinatura", 200, 1, now + Months::new(1), None)
             .unwrap();
         store.add_plan(plan).unwrap();
-        store.rename_category(1, "  Diversão  ").unwrap();
-        assert!(store.rename_category(2, " DIVERSÃO ").is_err());
-        assert!(store.rename_category(1, " ").is_err());
-        assert!(store.rename_category(0, "Inválida").is_err());
+        store.edit_category(1, "  Diversão  ", None).unwrap();
+        assert!(store.edit_category(2, " DIVERSÃO ", None).is_err());
+        assert!(store.edit_category(1, " ", None).is_err());
+        assert!(store.edit_category(0, "Inválida", None).is_err());
         let categories = store.data().categories.clone();
         drop(store);
 
@@ -1517,7 +1962,7 @@ mod tests {
                 .contains("limite monetário")
         );
         assert_eq!(store.data().entries, [original.clone()]);
-        store.add_category("Ainda editável").unwrap();
+        store.create_category("Ainda editável", None).unwrap();
         let mut settings = store.data().settings.clone();
         settings.income = 50;
         store.set_settings(settings).unwrap();

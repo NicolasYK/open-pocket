@@ -1,24 +1,29 @@
-## Open Pocket 0.2.0
+## Open Pocket 0.3.0
 
-Escolha o arquivo do seu sistema e salve-o em uma pasta com permissão de escrita. Para atualizar a versão 0.1.0, exporte um backup, feche o aplicativo e substitua apenas o executável. O banco anterior continua compatível.
+Baixe apenas o arquivo do seu sistema e salve-o em uma pasta com permissão de escrita. O Open Pocket funciona sem instalador.
 
 - **Windows 64 bits** — abra `open-pocket-windows-x86_64.exe`.
-- **Ubuntu Desktop 64 bits** — permita a execução de `open-pocket-ubuntu-x86_64` em Propriedades → Permissões.
+- **Ubuntu Desktop 64 bits** — em Propriedades → Permissões, permita a execução de `open-pocket-ubuntu-x86_64` e abra o arquivo.
+
+**Antes de atualizar**, exporte um backup, feche o aplicativo e guarde uma cópia da pasta. Substitua apenas o executável. A primeira abertura atualiza o banco de dados. A versão 0.2.0 não abre o banco atualizado. Se precisar voltar, use a cópia anterior. A 0.3.0 aceita backups JSON da 0.2.0.
 
 ## Novidades
 
-- Consulte meses anteriores no calendário. O gráfico de seis meses compara receitas e despesas com o saldo acumulado.
-- Confira os relatórios mensais e anuais. A economia mostra a diferença entre receitas e despesas. O saldo final inclui os períodos anteriores.
-- Pesquise lançamentos, confira receitas avulsas e renomeie categorias sem perder o histórico.
+- Em **Receitas**, configure renda mensal, dia de recebimento e reserva de emergência. Registre transferências e consulte o histórico de entradas.
+- A **Visão geral** mostra a reserva e as cinco receitas mais recentes. Use **Nova receita** para registrar um Pix ou reembolso.
+- Em **Relatórios**, selecione uma barra para conferir quanto economizou ou gastou a mais em cada mês ou ano.
+- Seis categorias passam a integrar a lista inicial — Pet, Presentes, Serviços, Educação, Cuidados pessoais e Internet. Escolha entre 17 ícones ou use **Automático pelo nome**.
+- Ao remover uma categoria em uso, transfira as despesas e os compromissos para outra sem perder o histórico.
 
 ## Interface e uso diário
 
-- Nova marca, ícones e navegação, com maior contraste nos temas claro e escuro.
-- Renda, dia de recebimento, reserva e tema podem ser alterados diretamente em Configurações.
-- O tutorial pode ser consultado pela barra lateral.
+- Combine os temas Jade, Oceano, Íris e Retrô com os modos Claro, Escuro e Sistema. As miniaturas e a seção Sobre ficam em Configurações.
+- O tutorial centralizado tem seis etapas com exemplos. Você pode pular a apresentação e revê-la quando quiser.
+- Navegue entre os seis meses do gráfico, pause a animação ou use o seletor de mês para consultar outros períodos.
+- Despesas e receitas aparecem em grupos de dez. Use **Mostrar mais** para continuar.
 
 ## Correções
 
-- Vencimentos retroativos em lote passam por confirmação antes do registro.
-- Uma falha no processamento automático de valores extremos permite abrir a base e corrigir os dados.
-- O cálculo da parcela média arredonda os centavos e a busca anterior deixa de esconder registros em atalhos do histórico.
+- O foco dos botões usa um contorno sem faixa inferior. Os controles do tutorial permanecem no mesmo lugar entre etapas.
+- Os ícones automáticos acompanham o nome da categoria, inclusive em bancos antigos com identificadores diferentes. A escolha manual tem prioridade.
+- A confirmação de exclusão mostra a data e o valor do lançamento. Se uma transferência de categoria falhar, as alterações são revertidas.
